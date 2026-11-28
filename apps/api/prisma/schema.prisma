@@ -125,6 +125,8 @@ model Project {
   allowNonMemberSubmit  Boolean         @default(true)
   nextIssueNumber       Int             @default(1)
   members               ProjectMember[]
+  labels                Label[]
+  milestones            Milestone[]
   issues                Issue[]
 }
 
@@ -284,14 +286,18 @@ model UserRole {
 }
 
 model Label {
+  projectId     Int?
+  project       Project? @relation(fields: [projectId], references: [id], onDelete: Restrict)
   id            Int                 @id @default(autoincrement())
-  name          String              @unique
+  name          String
   description   String              @default("")
   color         String
   createdAt     DateTime            @default(now())
   updatedAt     DateTime            @updatedAt
   issues        IssueLabel[]
   commitActions CommitActionLabel[]
+
+  @@unique([projectId, name])
 }
 
 model IssueLabel {
@@ -326,14 +332,18 @@ model CommitActionLabel {
 }
 
 model Milestone {
+  projectId     Int?
+  project       Project? @relation(fields: [projectId], references: [id], onDelete: Restrict)
   id          Int       @id @default(autoincrement())
-  title       String    @unique
+  title       String
   description String    @default("")
   dueDate     DateTime?
   state       String    @default("OPEN")
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
   issues      Issue[]
+
+  @@unique([projectId, title])
 }
 
 model Comment {

@@ -57,7 +57,7 @@ export type AiLabelAssignment = { labelIds: number[]; updatedAt: Date | null };
 
 export async function assignAiLabels(prisma: PrismaClient, issue: Pick<Issue, "id" | "title" | "body">, setting: PlatformSetting, options: AiOptions = {}): Promise<AiLabelAssignment> {
   if (!setting.aiEnabled || !setting.aiUrl || !setting.aiModel) return { labelIds: [], updatedAt: null };
-  const labels = await prisma.label.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, description: true } });
+  const labels = await prisma.label.findMany({ where: { projectId: null }, orderBy: { name: "asc" }, select: { id: true, name: true, description: true } });
   if (!labels.length) return { labelIds: [], updatedAt: null };
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), options.timeoutMs ?? setting.aiTimeoutSeconds * 1_000);

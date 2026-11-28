@@ -20,11 +20,11 @@ async function validateRelations(prisma: PrismaClient, productOwnerIds?: number[
     if (count !== uniqueIds.length) throw new ApiError(400, "INVALID_ASSIGNEE", `Every ${label} owner must be active and have the required role`);
   }
   if (labelIds) {
-    const count = await prisma.label.count({ where: { id: { in: [...new Set(labelIds)] } } });
+    const count = await prisma.label.count({ where: { projectId: null, id: { in: [...new Set(labelIds)] } } });
     if (count !== new Set(labelIds).size) throw new ApiError(400, "INVALID_LABEL", "One or more labels do not exist");
   }
   if (milestoneId) {
-    if (!(await prisma.milestone.findUnique({ where: { id: milestoneId } }))) throw new ApiError(400, "INVALID_MILESTONE", "Milestone does not exist");
+    if (!(await prisma.milestone.findUnique({ where: { id: milestoneId, projectId: null } }))) throw new ApiError(400, "INVALID_MILESTONE", "Milestone does not exist");
   }
 }
 

@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { PrismaClient } from "@prisma/client";
-import { createIssueSchema, issueQuerySchema, updateIssueSchema } from "@issueflow/shared";
+import { createIssueSchema, issueQuerySchema, labelSchema, milestoneSchema, updateIssueSchema } from "@issueflow/shared";
 import { z } from "zod";
 import { COOKIE_NAME } from "../auth";
 import { ApiError } from "../errors";
@@ -23,10 +23,12 @@ const authorSelect = { id: true, displayName: true } as const;
 const issueSelect = {
   number: true, title: true, body: true, state: true, createdAt: true, updatedAt: true,
   author: { select: authorSelect },
+  labels: { select: { label: true } },
+  milestone: true,
 } as const;
-const issueInput = createIssueSchema.pick({ title: true, body: true }).strict();
-const issueEdit = updateIssueSchema.pick({ title: true, body: true, state: true, updatedAt: true })
-  .strict().refine(({ title, body, state }) => title !== undefined || body !== undefined || state !== undefined);
+const issueInput = createIssueSchema.pick({ title: true, body: true, labelIds: true, milestoneId: true }).strict();
+const issueEdit = updateIssueSchema.pick({ title: true, body: true, state: true, updatedAt: true, labelIds: true, milestoneId: true })
+  .strict().refine(({ title, body, state, labelIds, milestoneId }) => [title, body, state, labelIds, milestoneId].some((value) => value !== undefined));
 const commentInput = z.object({ body: z.string().trim().min(1).max(20_000) }).strict();
 type ProjectParams = { slug: string; number: string };
 
@@ -67,6 +69,67 @@ export async function projectRoutes(app: FastifyInstance, prisma: PrismaClient, 
     });
     if (!issue) throw new ApiError(404, "ISSUE_NOT_FOUND", "Issue 不存在");
     return issue;
+  }
+
+  app.get("/projects/:slug/catalog", async (request, reply) => {
+    const { project } = await context(request, reply, "read");
+    const [labels, milestones] = await prisma.$transaction([
+      prisma.label.findMany({ where: { projectId: project.id }, orderBy: { name: "asc" } }),
+      prisma.milestone.findMany({ where: { projectId: project.id }, orderBy: { title: "asc" } }),
+    ]);
+    return { labels, milestones };
+  });
+
+  app.post("/projects/:slug/labels", async (request, reply) => {
+    const { project } = await context(request, reply, "admin");
+    const label = await prisma.label.create({ data: { ...labelSchema.parse(request.body), projectId: project.id } });
+    return reply.code(201).send(label);
+  });
+
+  app.patch("/projects/:slug/labels/:id", async (request, reply) => {
+    const { project } = await context(request, reply, "admin");
+    const id = parseId((request.params as { id: string }).id);
+    return prisma.label.update({ where: { id, projectId: project.id }, data: labelSchema.parse(request.body) });
+  });
+
+  app.delete("/projects/:slug/labels/:id", async (request, reply) => {
+    const { project } = await context(request, reply, "admin");
+    const id = parseId((request.params as { id: string }).id);
+    await prisma.label.delete({ where: { id, projectId: project.id } });
+    return reply.code(204).send();
+  });
+
+  function milestoneInput(body: unknown) {
+    const input = milestoneSchema.parse(body);
+    return { ...input, dueDate: input.dueDate ? new Date(input.dueDate) : null };
+  }
+
+  app.post("/projects/:slug/milestones", async (request, reply) => {
+    const { project } = await context(request, reply, "admin");
+    const milestone = await prisma.milestone.create({ data: { ...milestoneInput(request.body), projectId: project.id } });
+    return reply.code(201).send(milestone);
+  });
+
+  app.patch("/projects/:slug/milestones/:id", async (request, reply) => {
+    const { project } = await context(request, reply, "admin");
+    const id = parseId((request.params as { id: string }).id);
+    return prisma.milestone.update({ where: { id, projectId: project.id }, data: milestoneInput(request.body) });
+  });
+
+  app.delete("/projects/:slug/milestones/:id", async (request, reply) => {
+    const { project } = await context(request, reply, "admin");
+    const id = parseId((request.params as { id: string }).id);
+    await prisma.milestone.delete({ where: { id, projectId: project.id } });
+    return reply.code(204).send();
+  });
+
+  async function validateCatalog(tx: Pick<PrismaClient, "label" | "milestone">, projectId: number, labelIds: number[] | undefined, milestoneId: number | null | undefined) {
+    if (labelIds?.length && await tx.label.count({ where: { projectId, id: { in: labelIds } } }) !== labelIds.length) {
+      throw new ApiError(400, "INVALID_LABEL", "标签不属于此项目");
+    }
+    if (milestoneId && !await tx.milestone.findUnique({ where: { id: milestoneId, projectId }, select: { id: true } })) {
+      throw new ApiError(400, "INVALID_MILESTONE", "里程碑不属于此项目");
+    }
   }
 
   app.get("/projects", { preHandler: app.authenticate }, async (request) => ({
@@ -122,10 +185,12 @@ export async function projectRoutes(app: FastifyInstance, prisma: PrismaClient, 
 
   app.get<{ Params: ProjectParams }>("/projects/:slug/issues", async (request, reply) => {
     const { project, role } = await context(request, reply, "read");
-    const { q, state, page, pageSize = 20, sort, order } = issueQuerySchema
-      .pick({ q: true, state: true, page: true, pageSize: true, sort: true, order: true }).parse(request.query);
+    const { q, state, labelId, milestoneId, page, pageSize = 20, sort, order } = issueQuerySchema
+      .pick({ q: true, state: true, labelId: true, milestoneId: true, page: true, pageSize: true, sort: true, order: true }).parse(request.query);
     const where = {
       projectId: project.id, ...(state ? { state } : {}),
+      ...(labelId ? { labels: { some: { labelId } } } : {}),
+      ...(milestoneId ? { milestoneId } : {}),
       ...(q ? { OR: [{ title: { contains: q } }, { body: { contains: q } }] } : {}),
     };
     const [items, total] = await prisma.$transaction([
@@ -154,14 +219,17 @@ export async function projectRoutes(app: FastifyInstance, prisma: PrismaClient, 
   app.post<{ Params: ProjectParams }>("/projects/:slug/issues", async (request, reply) => {
     const { project, role } = await context(request, reply, "write");
     requireSubmit(role, project.allowNonMemberSubmit);
-    const input = issueInput.parse(request.body);
+    const { labelIds: inputLabels, milestoneId, ...input } = issueInput.parse(request.body);
+    const labelIds = [...new Set(inputLabels ?? [])];
     const authorId = request.currentUser.id;
     const issue = await prisma.$transaction(async (tx) => {
       const { nextIssueNumber } = await tx.project.update({
         where: { id: project.id }, data: { nextIssueNumber: { increment: 1 } }, select: { nextIssueNumber: true },
       });
+      await validateCatalog(tx, project.id, labelIds, milestoneId);
       return tx.issue.create({
-        data: { ...input, projectId: project.id, number: nextIssueNumber - 1, authorId,
+        data: { ...input, projectId: project.id, number: nextIssueNumber - 1, authorId, milestoneId: milestoneId ?? null,
+          labels: { create: labelIds.map((labelId) => ({ labelId })) },
           timeline: { create: { actorId: authorId, type: "ISSUE_CREATED", data: timelineData({ title: input.title }) } } },
         select: issueSelect,
       });
@@ -175,20 +243,27 @@ export async function projectRoutes(app: FastifyInstance, prisma: PrismaClient, 
     if (role !== "ADMIN" && (role === "VIEWER" || authorId !== request.currentUser.id)) {
       throw new ApiError(403, "FORBIDDEN", "没有编辑该 Issue 的权限");
     }
-    const { updatedAt, title, body, state } = issueEdit.parse(request.body);
+    const { updatedAt, title, body, state, labelIds: inputLabels, milestoneId } = issueEdit.parse(request.body);
+    const labelIds = inputLabels && [...new Set(inputLabels)];
     const stateChanged = state !== undefined && state !== previousState;
     const previousUpdate = new Date(updatedAt);
     return prisma.$transaction(async (tx) => {
+      await validateCatalog(tx, project.id, labelIds, milestoneId);
       const result = await tx.issue.updateMany({
         where: { id, projectId: project.id, updatedAt: previousUpdate },
         data: {
           ...(title !== undefined ? { title } : {}),
           ...(body !== undefined ? { body } : {}),
+          ...(milestoneId !== undefined ? { milestoneId } : {}),
           updatedAt: new Date(Math.max(Date.now(), previousUpdate.getTime() + 1)),
           ...(stateChanged ? { state, closedAt: state === "CLOSED" ? new Date() : null } : {}),
         },
       });
       if (!result.count) throw new ApiError(409, "ISSUE_CONFLICT", "Issue 已更新，请刷新后重试");
+      if (labelIds) {
+        await tx.issueLabel.deleteMany({ where: { issueId: id } });
+        await tx.issueLabel.createMany({ data: labelIds.map((labelId) => ({ issueId: id, labelId })) });
+      }
       if (stateChanged) {
         await tx.timelineEvent.create({ data: {
           issueId: id, actorId: request.currentUser.id,

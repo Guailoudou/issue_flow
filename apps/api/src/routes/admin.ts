@@ -89,10 +89,10 @@ export async function adminRoutes(app: FastifyInstance, prisma: PrismaClient, ai
     return { ok: true };
   });
 
-  app.get("/labels", { preHandler: app.authenticate }, async () => ({ items: (await prisma.label.findMany({ orderBy: { name: "asc" }, include: { _count: { select: { issues: true } } } })).map(({ _count, ...label }) => ({ ...label, issueCount: _count.issues })) }));
+  app.get("/labels", { preHandler: app.authenticate }, async () => ({ items: (await prisma.label.findMany({ where: { projectId: null }, orderBy: { name: "asc" }, include: { _count: { select: { issues: true } } } })).map(({ _count, ...label }) => ({ ...label, issueCount: _count.issues })) }));
   app.post("/admin/labels", { preHandler: app.requireAdmin }, async (request, reply) => { reply.status(201); return prisma.label.create({ data: labelSchema.parse(request.body) }); });
-  app.put("/admin/labels/:id", { preHandler: app.requireAdmin }, async (request) => prisma.label.update({ where: { id: parseId((request.params as { id: string }).id) }, data: labelSchema.parse(request.body) }));
-  app.delete("/admin/labels/:id", { preHandler: app.requireAdmin }, async (request) => { await prisma.label.delete({ where: { id: parseId((request.params as { id: string }).id) } }); return { ok: true }; });
+  app.put("/admin/labels/:id", { preHandler: app.requireAdmin }, async (request) => prisma.label.update({ where: { projectId: null, id: parseId((request.params as { id: string }).id) }, data: labelSchema.parse(request.body) }));
+  app.delete("/admin/labels/:id", { preHandler: app.requireAdmin }, async (request) => { await prisma.label.delete({ where: { projectId: null, id: parseId((request.params as { id: string }).id) } }); return { ok: true }; });
 
   app.get("/admin/commit-actions", { preHandler: app.requireAdmin }, async () => ({
     items: await prisma.commitAction.findMany({ orderBy: [{ isSystem: "desc" }, { createdAt: "asc" }], include: { labels: { include: { label: true } } } }),
@@ -100,7 +100,7 @@ export async function adminRoutes(app: FastifyInstance, prisma: PrismaClient, ai
   app.post("/admin/commit-actions", { preHandler: app.requireAdmin }, async (request, reply) => {
     const input = commitActionSchema.parse(request.body);
     const labelIds = [...new Set(input.labelIds)];
-    if (await prisma.label.count({ where: { id: { in: labelIds } } }) !== labelIds.length) throw new ApiError(400, "INVALID_LABEL", "One or more labels do not exist");
+    if (await prisma.label.count({ where: { projectId: null, id: { in: labelIds } } }) !== labelIds.length) throw new ApiError(400, "INVALID_LABEL", "One or more labels do not exist");
     reply.status(201);
     return prisma.commitAction.create({ data: { name: input.name, keyword: input.keyword, state: input.state, labels: { create: labelIds.map((labelId) => ({ labelId })) } }, include: { labels: { include: { label: true } } } });
   });
@@ -108,7 +108,7 @@ export async function adminRoutes(app: FastifyInstance, prisma: PrismaClient, ai
     const id = parseId((request.params as { id: string }).id);
     const input = commitActionSchema.parse(request.body);
     const labelIds = [...new Set(input.labelIds)];
-    if (await prisma.label.count({ where: { id: { in: labelIds } } }) !== labelIds.length) throw new ApiError(400, "INVALID_LABEL", "One or more labels do not exist");
+    if (await prisma.label.count({ where: { projectId: null, id: { in: labelIds } } }) !== labelIds.length) throw new ApiError(400, "INVALID_LABEL", "One or more labels do not exist");
     return prisma.$transaction(async (tx) => {
       await tx.commitAction.update({ where: { id }, data: { name: input.name, keyword: input.keyword, state: input.state } });
       await tx.commitActionLabel.deleteMany({ where: { actionId: id } });
@@ -125,16 +125,16 @@ export async function adminRoutes(app: FastifyInstance, prisma: PrismaClient, ai
     return { ok: true };
   });
 
-  app.get("/milestones", { preHandler: app.authenticate }, async () => ({ items: await prisma.milestone.findMany({ orderBy: { createdAt: "desc" }, include: { _count: { select: { issues: true } } } }) }));
+  app.get("/milestones", { preHandler: app.authenticate }, async () => ({ items: await prisma.milestone.findMany({ where: { projectId: null }, orderBy: { createdAt: "desc" }, include: { _count: { select: { issues: true } } } }) }));
   app.post("/admin/milestones", { preHandler: app.requireAdmin }, async (request, reply) => {
     const input = milestoneSchema.parse(request.body); reply.status(201);
     return prisma.milestone.create({ data: { ...input, dueDate: input.dueDate ? new Date(input.dueDate) : null } });
   });
   app.put("/admin/milestones/:id", { preHandler: app.requireAdmin }, async (request) => {
     const input = milestoneSchema.parse(request.body);
-    return prisma.milestone.update({ where: { id: parseId((request.params as { id: string }).id) }, data: { ...input, dueDate: input.dueDate ? new Date(input.dueDate) : null } });
+    return prisma.milestone.update({ where: { projectId: null, id: parseId((request.params as { id: string }).id) }, data: { ...input, dueDate: input.dueDate ? new Date(input.dueDate) : null } });
   });
-  app.delete("/admin/milestones/:id", { preHandler: app.requireAdmin }, async (request) => { await prisma.milestone.delete({ where: { id: parseId((request.params as { id: string }).id) } }); return { ok: true }; });
+  app.delete("/admin/milestones/:id", { preHandler: app.requireAdmin }, async (request) => { await prisma.milestone.delete({ where: { projectId: null, id: parseId((request.params as { id: string }).id) } }); return { ok: true }; });
 
   app.get("/admin/stats", { preHandler: app.requireAdmin }, async () => {
     const since = new Date(Date.now() - 7 * 86400000);
