@@ -94,7 +94,7 @@ export function Badge({
 }) {
   const styles: Record<BadgeVariant, string> = {
     teal: 'bg-brand-50 text-brand-700 border-brand-200',
-    orange: 'bg-accent-50 text-accent-700 border-accent-200',
+    orange: 'bg-orange-50 text-orange-700 border-orange-200',
     slate: 'bg-slate-100 text-slate-600 border-slate-200',
     green: 'bg-emerald-50 text-emerald-700 border-emerald-200',
     red: 'bg-rose-50 text-rose-700 border-rose-200',

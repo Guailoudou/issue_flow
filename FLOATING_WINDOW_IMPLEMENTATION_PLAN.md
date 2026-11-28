@@ -176,8 +176,7 @@
 必须读取并沿用 `design-system/issueflow/MASTER.md`：
 
 - 字体：Inter；macOS 原生控件可使用系统字体。
-- 主色：Teal `#0D9488`。
-- 强调色：Orange `#EA580C`，仅用于少量关键操作或提醒。
+- 主色和强调色均为青绿色 `#0D9488`。
 - 风格：Flat、Minimal、Dense Dashboard。
 - 间距：现有 4/8px 节奏。
 - 图标：沿用项目已有 `lucide-react`，不可混入另一套图标库。

@@ -249,7 +249,7 @@ export const tauriBridge = {
               relationReasons: ['FOLLOWING'],
               assignees: [{ id: 2, username: 'bob', displayName: 'Bob Lin' }],
               labels: [
-                { id: 2, name: 'Webhook', color: 'EA580C' },
+                { id: 2, name: 'Webhook', color: '0D9488' },
                 { id: 3, name: '后端', color: '64748B' },
               ],
               additionalLabelCount: 1,

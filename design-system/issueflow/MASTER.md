@@ -23,7 +23,7 @@
 | On Primary | `#000000` | `--color-on-primary` |
 | Secondary | `#14B8A6` | `--color-secondary` |
 | On Secondary | `#0F172A` | `--color-on-secondary` |
-| Accent/CTA | `#EA580C` | `--color-accent` |
+| Accent/CTA | `#0D9488` | `--color-accent` |
 | On Accent/CTA | `#000000` | `--color-on-accent` |
 | Background | `#F0FDFA` | `--color-background` |
 | Foreground | `#134E4A` | `--color-foreground` |
@@ -36,7 +36,7 @@
 | On Destructive | `#FFFFFF` | `--color-on-destructive` |
 | Ring | `#0D9488` | `--color-ring` |
 
-**Color Notes:** Teal focus + action orange [Accent adjusted from #F97316]
+Use the same teal for focus rings and primary actions.
 
 ### Typography
 
@@ -82,7 +82,7 @@
 ```css
 /* Primary Button */
 .btn-primary {
-  background: #EA580C;
+  background: #0D9488;
   color: white;
   padding: 12px 24px;
   border-radius: 8px;

@@ -50,7 +50,7 @@ const AVATAR_COLORS = [
   'bg-emerald-600 text-white',
   'bg-slate-600 text-white',
   'bg-amber-600 text-white',
-  'bg-orange-600 text-white',
+  'bg-brand-600 text-white',
 ];
 
 export function getAvatarColorClass(name: string): string {
