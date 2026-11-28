@@ -19,18 +19,19 @@ type CommitAction = { id: number; name: string; keyword: string; state: IssueSta
 type Form = { name: string; keyword: string; state: '' | IssueStatus; labelIds: number[] };
 const empty: Form = { name: '', keyword: '', state: '', labelIds: [] };
 
-export function AdminCommitActionsPage() {
+export function AdminCommitActionsPage({ projectEndpoint }: { projectEndpoint?: string } = {}) {
+  const endpoint = projectEndpoint ? `${projectEndpoint}/settings/commit-actions` : '/admin/commit-actions';
   const client = useQueryClient();
   const [editing, setEditing] = useState<CommitAction | null | undefined>(undefined);
   const [form, setForm] = useState(empty);
-  const actions = useQuery({ queryKey: ['commit-actions'], queryFn: async () => (await api<{ items: CommitAction[] }>('/admin/commit-actions')).items });
-  const labels = useQuery({ queryKey: ['labels'], queryFn: async () => (await api<{ items: Label[] }>('/labels')).items });
-  const refresh = () => void client.invalidateQueries({ queryKey: ['commit-actions'] });
+  const actions = useQuery({ queryKey: ['commit-actions', endpoint], queryFn: async () => (await api<{ items: CommitAction[] }>(endpoint)).items });
+  const labels = useQuery({ queryKey: ['commit-action-labels', endpoint], queryFn: async () => projectEndpoint ? (await api<{ labels: Label[] }>(`${projectEndpoint}/catalog`)).labels : (await api<{ items: Label[] }>('/labels')).items });
+  const refresh = () => void client.invalidateQueries({ queryKey: ['commit-actions', endpoint] });
   const save = useMutation({
-    mutationFn: () => api(editing ? `/admin/commit-actions/${editing.id}` : '/admin/commit-actions', { method: editing ? 'PUT' : 'POST', ...jsonBody({ ...form, keyword: form.keyword.toLowerCase(), state: form.state || null }) }),
+    mutationFn: () => api(editing ? `${endpoint}/${editing.id}` : endpoint, { method: editing ? 'PUT' : 'POST', ...jsonBody({ ...form, keyword: form.keyword.toLowerCase(), state: form.state || null }) }),
     onSuccess: () => { refresh(); setEditing(undefined); },
   });
-  const remove = useMutation({ mutationFn: (id: number) => api(`/admin/commit-actions/${id}`, { method: 'DELETE' }), onSuccess: refresh });
+  const remove = useMutation({ mutationFn: (id: number) => api(`${endpoint}/${id}`, { method: 'DELETE' }), onSuccess: refresh });
   const open = (action: CommitAction | null) => {
     setEditing(action);
     setForm(action ? { name: action.name, keyword: action.keyword, state: action.state ?? '', labelIds: action.labels.map(({ label }) => label.id) } : empty);

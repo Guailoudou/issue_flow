@@ -57,7 +57,7 @@ export async function buildApp(options: { prisma?: PrismaClient; logger?: boolea
     await adminRoutes(api, prisma, options.ai);
     await ossRoutes(api, prisma, { ...(options.attachments?.oss ? { oss: options.attachments.oss } : {}), ...(options.attachments?.webdav ? { webdav: options.attachments.webdav } : {}) });
     await backupRoutes(api, prisma, options.attachments);
-    await projectRoutes(api, prisma, options.attachments);
+    await projectRoutes(api, prisma, options.attachments, options.yunxiao);
     await issueRoutes(api, prisma, options.ai);
     await attachmentRoutes(api, prisma, options.attachments);
     await exportRoutes(api, prisma, options.attachments);

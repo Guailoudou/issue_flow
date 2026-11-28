@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { Prisma, type PrismaClient, type YunxiaoIntegration } from "@prisma/client";
 import { yunxiaoIntegrationSchema, yunxiaoTestSchema } from "@issueflow/shared";
 import { ApiError } from "../../errors";
@@ -72,9 +72,10 @@ function publicIntegration(integration: YunxiaoIntegration | null) {
   };
 }
 
-function webhookUrl(baseUrl: string | undefined) {
+function webhookUrl(baseUrl: string | undefined, slug?: string) {
   if (!baseUrl) return "";
-  return `${baseUrl.replace(/\/+$/, "")}/api/integrations/yunxiao/webhook`;
+  const projectPath = slug ? `/projects/${slug}` : "";
+  return `${baseUrl.replace(/\/+$/, "")}/api${projectPath}/integrations/yunxiao/webhook`;
 }
 
 function asObject(value: unknown): JsonObject {
@@ -149,9 +150,13 @@ function repositoryWebUrl(payload: JsonObject, integration: YunxiaoIntegration) 
   return firstString(project.web_url, project.webUrl, project.homepage, integration.repositoryWebUrl).replace(/\/+$/, "");
 }
 
-async function existingIssueIds(tx: Prisma.TransactionClient, ids: number[]) {
-  if (!ids.length) return new Set<number>();
-  return new Set((await tx.issue.findMany({ where: { id: { in: ids }, projectId: null }, select: { id: true } })).map((issue) => issue.id));
+async function issueIdsByNumber(tx: Prisma.TransactionClient, ids: number[], projectId: number | null) {
+  if (!ids.length) return new Map<number, number>();
+  const issues = await tx.issue.findMany({
+    where: { projectId, ...(projectId === null ? { id: { in: ids } } : { number: { in: ids } }) },
+    select: { id: true, number: true },
+  });
+  return new Map(issues.map(({ id, number }) => [number ?? id, id]));
 }
 
 async function createIssueNotifications(
@@ -172,9 +177,9 @@ async function processPush(tx: Prisma.TransactionClient, payload: JsonObject, in
   if (!commits.length && firstString(payload.after, payload.checkout_sha, payload.checkoutSha)) {
     commits.push({ id: firstString(payload.after, payload.checkout_sha, payload.checkoutSha), message: firstString(payload.message) });
   }
-  const actions = await tx.commitAction.findMany({ include: { labels: { select: { labelId: true } } } });
+  const actions = await tx.commitAction.findMany({ where: { projectId: integration.projectId }, include: { labels: { select: { labelId: true } } } });
   const candidateIds = [...new Set(commits.flatMap((commit) => pushIssueIds(`${firstString(commit.message, commit.title)} ${ref}`, actions)))];
-  const validIds = await existingIssueIds(tx, candidateIds);
+  const issueIds = await issueIdsByNumber(tx, candidateIds, integration.projectId);
   const hasCommands = commits.some((commit) => pushIssueActions(firstString(commit.message, commit.title), actions).length > 0);
   const actor = hasCommands ? await tx.user.findFirst({ where: { role: "ADMIN" }, select: { id: true } }) : null;
   if (hasCommands && !actor) throw new ApiError(503, "ADMIN_REQUIRED", "The integration requires an administrator account");
@@ -190,7 +195,9 @@ async function processPush(tx: Prisma.TransactionClient, payload: JsonObject, in
     const message = firstString(commit.message, commit.title) || sha.slice(0, 12);
     const author = firstObject(commit.author);
     const url = firstString(commit.url, commit.web_url, commit.webUrl) || (repositoryWebUrl(payload, integration) ? `${repositoryWebUrl(payload, integration)}/commit/${sha}` : "");
-    for (const issueId of pushIssueIds(`${message} ${ref}`, actions).filter((id) => validIds.has(id))) {
+    for (const number of pushIssueIds(`${message} ${ref}`, actions)) {
+      const issueId = issueIds.get(number);
+      if (issueId === undefined) continue;
       await tx.codeReference.upsert({
         where: { issueId_type_externalId: { issueId, type: "COMMIT", externalId: sha } },
         create: { issueId, type: "COMMIT", externalId: sha, title: message.slice(0, 500), url, status: "PUSHED", sourceBranch: ref || null, authorName: firstString(author.name, commit.author_name, commit.authorName) || null, commitSha: sha },
@@ -198,8 +205,9 @@ async function processPush(tx: Prisma.TransactionClient, payload: JsonObject, in
       });
       references += 1;
     }
-    for (const [issueId, action] of combinedPushActions(message, actions)) {
-      if (!validIds.has(issueId)) continue;
+    for (const [number, action] of combinedPushActions(message, actions)) {
+      const issueId = issueIds.get(number);
+      if (issueId === undefined) continue;
       const state = action.state;
       const stateChanged = state ? await tx.issue.updateMany({ where: { id: issueId, state: { not: state } }, data: { state, closedAt: state === "CLOSED" ? new Date() : null, updatedAt: new Date() } }) : { count: 0 };
       const configuredLabelIds = [...action.labelIds];
@@ -219,7 +227,7 @@ async function processPush(tx: Prisma.TransactionClient, payload: JsonObject, in
           userId,
           issueId,
           type: state === "CLOSED" ? "YUNXIAO_COMMIT_CLOSED" : "YUNXIAO_COMMIT_REOPENED",
-          message: `Issue #${issueId} was ${state === "CLOSED" ? "closed" : "reopened"} by Yunxiao commit: ${message}`.slice(0, 1000),
+          message: `Issue #${number} was ${state === "CLOSED" ? "closed" : "reopened"} by Yunxiao commit: ${message}`.slice(0, 1000),
         }))));
         changedIssueIds.add(issueId);
         if (state === "CLOSED") closedIssues += 1;
@@ -236,13 +244,13 @@ async function processPush(tx: Prisma.TransactionClient, payload: JsonObject, in
   } satisfies YunxiaoProcessingResult<{ references: number; closedIssues: number; reopenedIssues: number; labeledIssues: number; commits: number }>;
 }
 
-async function notifyExternalClose(tx: Prisma.TransactionClient, issueId: number, mrTitle: string) {
+async function notifyExternalClose(tx: Prisma.TransactionClient, issueId: number, number: number, mrTitle: string) {
   const subscriptions = await tx.subscription.findMany({ where: { issueId }, select: { userId: true } });
   return createIssueNotifications(tx, subscriptions.map(({ userId }) => ({
     userId,
     issueId,
     type: "YUNXIAO_MR_MERGED",
-    message: `Issue #${issueId} was closed by merged Yunxiao MR: ${mrTitle}`,
+    message: `Issue #${number} was closed by merged Yunxiao MR: ${mrTitle}`,
   })));
 }
 
@@ -261,7 +269,7 @@ async function processMergeRequest(tx: Prisma.TransactionClient, payload: JsonOb
   const text = `${title}\n${description}\n${sourceBranch}`;
   const ids = allIssueIds(text);
   const closingIds = new Set(closingIssueIds(text));
-  const validIds = await existingIssueIds(tx, ids);
+  const issueIds = await issueIdsByNumber(tx, ids, integration.projectId);
   const user = firstObject(payload.user, attributes.author);
   const authorName = firstString(user.name, user.username, payload.user_name, payload.userName) || null;
   const repoUrl = repositoryWebUrl(payload, integration);
@@ -272,18 +280,18 @@ async function processMergeRequest(tx: Prisma.TransactionClient, payload: JsonOb
   let closedIssues = 0;
   const changedIssueIds = new Set<number>();
   const notificationIds: number[] = [];
-  for (const issueId of ids.filter((id) => validIds.has(id))) {
+  for (const [number, issueId] of issueIds) {
     await tx.codeReference.upsert({
       where: { issueId_type_externalId: { issueId, type: "MERGE_REQUEST", externalId: iid } },
       create: { issueId, type: "MERGE_REQUEST", externalId: iid, title: title.slice(0, 500), url, status: normalizedStatus, sourceBranch: sourceBranch || null, targetBranch: targetBranch || null, authorName },
       update: { title: title.slice(0, 500), url, status: normalizedStatus, sourceBranch: sourceBranch || null, targetBranch: targetBranch || null, authorName },
     });
     references += 1;
-    if (merged && closingIds.has(issueId)) {
+    if (merged && closingIds.has(number)) {
       const changed = await tx.issue.updateMany({ where: { id: issueId, state: { not: "CLOSED" } }, data: { state: "CLOSED", closedAt: new Date(), updatedAt: new Date() } });
       if (changed.count) {
         await tx.timelineEvent.create({ data: { issueId, actorId: actor.id, type: "ISSUE_CLOSED_BY_YUNXIAO_MR", data: timelineData({ mergeRequestId: iid, title, url, source: "YUNXIAO" }) } });
-        notificationIds.push(...await notifyExternalClose(tx, issueId, title));
+        notificationIds.push(...await notifyExternalClose(tx, issueId, number, title));
         changedIssueIds.add(issueId);
         closedIssues += 1;
       }
@@ -365,51 +373,77 @@ async function acquireDelivery(prisma: PrismaClient, key: string, type: string) 
   }
 }
 
-export async function yunxiaoRoutes(app: FastifyInstance, prisma: PrismaClient, options: YunxiaoRouteOptions = {}) {
+export async function yunxiaoRoutes(
+  app: FastifyInstance,
+  prisma: PrismaClient,
+  options: YunxiaoRouteOptions = {},
+  projectAccess?: (request: FastifyRequest, reply: FastifyReply, requireAdmin: boolean) => Promise<{ id: number; slug: string }>,
+) {
   const encryptionKeyValue = options.encryptionKey ?? process.env.YUNXIAO_ENCRYPTION_KEY;
   const fetchOptions = { fetchImpl: options.fetchImpl ?? globalThis.fetch, timeoutMs: options.timeoutMs ?? 8000 };
-  const publicWebhookUrl = webhookUrl(options.webhookBaseUrl ?? process.env.YUNXIAO_WEBHOOK_BASE_URL);
+  const settingsPath = projectAccess ? "/projects/:slug/settings/integrations/yunxiao" : "/admin/integrations/yunxiao";
+  const webhookPath = projectAccess ? "/projects/:slug/integrations/yunxiao/webhook" : "/integrations/yunxiao/webhook";
 
-  app.get("/admin/integrations/yunxiao", { preHandler: app.requireAdmin }, async () => {
-    const integration = await prisma.yunxiaoIntegration.findUnique({ where: { id: 1 } });
+  async function integrationScope(request: FastifyRequest, reply: FastifyReply, admin: boolean) {
+    const project = projectAccess ? await projectAccess(request, reply, admin) : null;
+    if (!projectAccess && admin) await app.requireAdmin(request, reply);
+    return {
+      project, where: project ? { projectId: project.id } : { id: 1 },
+      publicWebhookUrl: webhookUrl(options.webhookBaseUrl ?? process.env.YUNXIAO_WEBHOOK_BASE_URL, project?.slug),
+    };
+  }
+
+  app.get(settingsPath, async (request, reply) => {
+    const { where, publicWebhookUrl } = await integrationScope(request, reply, true);
+    const integration = await prisma.yunxiaoIntegration.findUnique({ where });
     return { integration: publicIntegration(integration), webhook: { url: publicWebhookUrl, events: ["Push Hook", "Merge Request Hook"] } };
   });
 
-  app.put("/admin/integrations/yunxiao", { preHandler: app.requireAdmin }, async (request) => {
+  app.put(settingsPath, async (request, reply) => {
+    const { project, where, publicWebhookUrl } = await integrationScope(request, reply, true);
     const input = yunxiaoIntegrationSchema.parse(request.body);
-    const current = await prisma.yunxiaoIntegration.findUnique({ where: { id: 1 } });
+    if (project) {
+      const allowed = new Set(["https://openapi-rdc.aliyuncs.com", ...(process.env.PROJECT_YUNXIAO_ALLOWED_ORIGINS ?? "").split(",").map((value) => value.trim()).filter(Boolean)]);
+      const url = new URL(input.baseUrl);
+      if (url.protocol !== "https:" || url.username || url.password || !allowed.has(url.origin)) {
+        throw new ApiError(400, "YUNXIAO_ORIGIN_NOT_ALLOWED", "该云效地址需要由平台管理员加入允许列表");
+      }
+    }
+    const current = await prisma.yunxiaoIntegration.findUnique({ where });
     const key = input.token !== undefined || input.webhookSecret !== undefined ? requireEncryptionKey(encryptionKeyValue) : null;
     const tokenEncrypted = input.token !== undefined ? encryptSecret(input.token, key!) : current?.tokenEncrypted ?? null;
     const webhookSecretEncrypted = input.webhookSecret !== undefined ? encryptSecret(input.webhookSecret, key!) : current?.webhookSecretEncrypted ?? null;
     if (input.enabled && (!tokenEncrypted || !webhookSecretEncrypted)) throw new ApiError(400, "YUNXIAO_CREDENTIALS_REQUIRED", "Token and webhook secret are required before enabling the integration");
     const { token: _, webhookSecret: __, ...data } = input;
     const integration = await prisma.yunxiaoIntegration.upsert({
-      where: { id: 1 },
-      create: { id: 1, ...data, tokenEncrypted, webhookSecretEncrypted },
+      where,
+      create: { id: project ? -project.id : 1, projectId: project?.id ?? null, ...data, tokenEncrypted, webhookSecretEncrypted },
       update: { ...data, tokenEncrypted, webhookSecretEncrypted },
     });
     return { integration: publicIntegration(integration), webhook: { url: publicWebhookUrl, events: ["Push Hook", "Merge Request Hook"] } };
   });
 
-  app.post("/admin/integrations/yunxiao/test", { preHandler: app.requireAdmin }, async (request) => {
+  app.post(`${settingsPath}/test`, async (request, reply) => {
+    const { where } = await integrationScope(request, reply, true);
     const input = yunxiaoTestSchema.parse(request.body ?? {});
-    const integration = await prisma.yunxiaoIntegration.findUnique({ where: { id: 1 } });
+    const integration = await prisma.yunxiaoIntegration.findUnique({ where });
     if (!integration) throw new ApiError(404, "YUNXIAO_NOT_CONFIGURED", "Yunxiao integration has not been configured");
     const key = requireEncryptionKey(encryptionKeyValue);
     const token = input.token ?? (integration.tokenEncrypted ? decryptSecret(integration.tokenEncrypted, key) : "");
     if (!token) throw new ApiError(400, "YUNXIAO_TOKEN_REQUIRED", "A Yunxiao personal access token is required");
     try {
       await testRepository(integration, token, fetchOptions);
-      await prisma.yunxiaoIntegration.update({ where: { id: 1 }, data: { lastTestedAt: new Date(), lastTestStatus: "SUCCESS", lastTestMessage: "Repository connection succeeded" } });
+      await prisma.yunxiaoIntegration.update({ where, data: { lastTestedAt: new Date(), lastTestStatus: "SUCCESS", lastTestMessage: "Repository connection succeeded" } });
       return { ok: true, message: "Repository connection succeeded" };
     } catch (error) {
-      await prisma.yunxiaoIntegration.update({ where: { id: 1 }, data: { lastTestedAt: new Date(), lastTestStatus: "FAILED", lastTestMessage: error instanceof Error ? error.message.slice(0, 500) : "Connection failed" } });
+      await prisma.yunxiaoIntegration.update({ where, data: { lastTestedAt: new Date(), lastTestStatus: "FAILED", lastTestMessage: error instanceof Error ? error.message.slice(0, 500) : "Connection failed" } });
       throw error;
     }
   });
 
-  app.post("/admin/integrations/yunxiao/create-webhook", { preHandler: app.requireAdmin }, async () => {
-    const integration = await prisma.yunxiaoIntegration.findUnique({ where: { id: 1 } });
+  app.post(`${settingsPath}/create-webhook`, async (request, reply) => {
+    const { where, publicWebhookUrl } = await integrationScope(request, reply, true);
+    const integration = await prisma.yunxiaoIntegration.findUnique({ where });
     if (!integration) throw new ApiError(404, "YUNXIAO_NOT_CONFIGURED", "Yunxiao integration has not been configured");
     if (!publicWebhookUrl) throw new ApiError(503, "YUNXIAO_WEBHOOK_URL_MISSING", "YUNXIAO_WEBHOOK_BASE_URL is required to create a webhook");
     const key = requireEncryptionKey(encryptionKeyValue);
@@ -420,15 +454,21 @@ export async function yunxiaoRoutes(app: FastifyInstance, prisma: PrismaClient, 
     return { ok: true, message: "Webhook created", ...(webhookId === undefined ? {} : { webhookId }) };
   });
 
-  app.post("/integrations/yunxiao/webhook", async (request, reply) => {
-    const integration = await prisma.yunxiaoIntegration.findUnique({ where: { id: 1 } });
+  app.post(webhookPath, async (request, reply) => {
+    const { where, project } = await integrationScope(request, reply, false);
+    const integration = await prisma.yunxiaoIntegration.findUnique({ where });
     if (!integration?.enabled || !integration.webhookSecretEncrypted) throw new ApiError(503, "YUNXIAO_INTEGRATION_DISABLED", "Yunxiao integration is not enabled");
     const key = requireEncryptionKey(encryptionKeyValue);
     const providedSecret = firstString(request.headers["x-codeup-token"]);
     if (!providedSecret || !safeSecretEqual(decryptSecret(integration.webhookSecretEncrypted, key), providedSecret)) throw new ApiError(401, "YUNXIAO_WEBHOOK_UNAUTHORIZED", "Invalid webhook token");
     const payload = asObject(request.body);
+    if (project) {
+      const repo = firstObject(payload.project, payload.repository);
+      const repoId = String(repo.id ?? repo.repositoryId ?? payload.repositoryId ?? "");
+      if (repoId !== integration.repositoryId) throw new ApiError(403, "YUNXIAO_REPOSITORY_MISMATCH", "Webhook 仓库与当前项目配置不匹配");
+    }
     const type = eventType(payload, firstString(request.headers["x-codeup-event"], request.headers["x-gitlab-event"]));
-    const keyValue = deliveryKey(request.headers, type, payload);
+    const keyValue = (project ? `project:${project.id}:` : "") + deliveryKey(request.headers, type, payload);
     const acquired = await acquireDelivery(prisma, keyValue, type);
     reply.status(202);
     if (acquired.duplicate) return { accepted: true, duplicate: true };
@@ -444,6 +484,7 @@ export async function yunxiaoRoutes(app: FastifyInstance, prisma: PrismaClient, 
     return { accepted: true, duplicate: false };
   });
 
+  if (projectAccess) return;
   app.get("/issues/:id/code-references", { preHandler: app.authenticate }, async (request) => {
     const issueId = parseId((request.params as { id: string }).id);
     if (!await prisma.issue.findUnique({ where: { id: issueId, projectId: null }, select: { id: true } })) throw new ApiError(404, "ISSUE_NOT_FOUND", "Issue not found");

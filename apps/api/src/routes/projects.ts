@@ -5,6 +5,8 @@ import { z } from "zod";
 import { COOKIE_NAME } from "../auth";
 import { ApiError } from "../errors";
 import { parseId, timelineData } from "../utils";
+import { yunxiaoRoutes, type YunxiaoRouteOptions } from "../integrations/yunxiao/routes";
+import { commitActionRoutes } from "./admin";
 import { exportRoutes } from "./export";
 import { attachmentRoutes, type AttachmentRouteOptions } from "./attachments";
 
@@ -32,7 +34,7 @@ const issueEdit = updateIssueSchema.pick({ title: true, body: true, state: true,
 const commentInput = z.object({ body: z.string().trim().min(1).max(20_000) }).strict();
 type ProjectParams = { slug: string; number: string };
 
-export async function projectRoutes(app: FastifyInstance, prisma: PrismaClient, attachments?: AttachmentRouteOptions) {
+export async function projectRoutes(app: FastifyInstance, prisma: PrismaClient, attachments?: AttachmentRouteOptions, yunxiao?: YunxiaoRouteOptions) {
   async function context(request: FastifyRequest, reply: FastifyReply, access: "read" | "write" | "admin") {
     const { slug } = request.params as ProjectParams;
     const project = await prisma.project.findUnique({ where: { slug }, select: projectSelect });
@@ -144,7 +146,14 @@ export async function projectRoutes(app: FastifyInstance, prisma: PrismaClient, 
     if (request.currentUser.role !== "ADMIN") throw new ApiError(403, "FORBIDDEN", "需要平台管理员权限");
     const input = newProject.parse(request.body);
     const project = await prisma.project.create({
-      data: { ...input, members: { create: { userId: request.currentUser.id, role: "ADMIN" } } },
+      data: {
+        ...input,
+        members: { create: { userId: request.currentUser.id, role: "ADMIN" } },
+        commitActions: { create: [
+          { name: "开启 Issue", keyword: "o", state: "OPEN", isSystem: true },
+          { name: "关闭 Issue", keyword: "c", state: "CLOSED", isSystem: true },
+        ] },
+      },
       select: projectSelect,
     });
     return reply.code(201).send(project);
@@ -206,6 +215,7 @@ export async function projectRoutes(app: FastifyInstance, prisma: PrismaClient, 
       where: { projectId_number: { projectId: project.id, number: parseId(request.params.number) } },
       select: {
         ...issueSelect,
+        codeReferences: { select: { id: true, title: true, url: true, type: true, status: true } },
         comments: { where: { deletedAt: null }, orderBy: [{ createdAt: "asc" }, { id: "asc" }], select: {
           id: true, body: true, createdAt: true, author: { select: authorSelect },
         } },
@@ -290,6 +300,16 @@ export async function projectRoutes(app: FastifyInstance, prisma: PrismaClient, 
     return reply.code(201).send(comment);
   });
 
+  await commitActionRoutes(app, prisma, async (request, reply) => (await context(request, reply, "admin")).project.id);
+  await yunxiaoRoutes(app, prisma, yunxiao, async (request, reply, requireAdmin) => {
+    if (requireAdmin) return (await context(request, reply, "admin")).project;
+    const project = await prisma.project.findUnique({
+      where: { slug: (request.params as ProjectParams).slug },
+      select: { id: true, slug: true },
+    });
+    if (!project) throw new ApiError(404, "PROJECT_NOT_FOUND", "项目不存在");
+    return project;
+  });
   await exportRoutes(app, prisma, attachments, async (request, reply) => (await context(request, reply, "read")).project.id);
   await attachmentRoutes(app, prisma, attachments, async (request, reply, write, issueRoute) => {
     const { project, role } = await context(request, reply, write ? "write" : "read");

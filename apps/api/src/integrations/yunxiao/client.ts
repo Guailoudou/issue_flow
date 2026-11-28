@@ -24,6 +24,7 @@ async function request(integration: YunxiaoIntegration, token: string, suffix: s
       ...init,
       headers: { "content-type": "application/json", "x-yunxiao-token": token, ...init.headers },
       signal: controller.signal,
+      redirect: "error",
     });
     if (!response.ok) throw new ApiError(502, "YUNXIAO_HTTP_ERROR", `Yunxiao OpenAPI returned HTTP ${response.status}`);
     const text = await response.text();

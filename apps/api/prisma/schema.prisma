@@ -127,6 +127,8 @@ model Project {
   members               ProjectMember[]
   labels                Label[]
   milestones            Milestone[]
+  yunxiao               YunxiaoIntegration?
+  commitActions         CommitAction[]
   issues                Issue[]
 }
 
@@ -214,6 +216,8 @@ model OssSetting {
 }
 
 model YunxiaoIntegration {
+  projectId              Int?      @unique
+  project                Project?  @relation(fields: [projectId], references: [id], onDelete: Restrict)
   id                     Int       @id @default(1)
   enabled                Boolean   @default(false)
   edition                String    @default("CENTRAL")
@@ -311,14 +315,18 @@ model IssueLabel {
 }
 
 model CommitAction {
+  projectId  Int?
+  project    Project? @relation(fields: [projectId], references: [id], onDelete: Cascade)
   id        Int                 @id @default(autoincrement())
   name      String
-  keyword   String              @unique
+  keyword   String
   state     String?
   isSystem  Boolean             @default(false)
   createdAt DateTime            @default(now())
   updatedAt DateTime            @updatedAt
   labels    CommitActionLabel[]
+
+  @@unique([projectId, keyword])
 }
 
 model CommitActionLabel {

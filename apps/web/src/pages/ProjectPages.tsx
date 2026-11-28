@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState, type FormEvent, type ReactNode } from 'react';
+import { lazy, Suspense, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Alert } from '../components/atoms/Alert';
 import { Button } from '../components/atoms/Button';
@@ -9,6 +9,9 @@ import { IssueExportDialog } from '../components/organisms/IssueExportDialog';
 import { useAuth } from '../features/auth/AuthProvider';
 import { ApiError, api, jsonBody, queryString } from '../lib/api';
 
+const YunxiaoSettings = lazy(async () => ({ default: (await import('./admin/AdminYunxiaoPage')).AdminYunxiaoPage }));
+const CommitActionSettings = lazy(async () => ({ default: (await import('./admin/AdminCommitActionsPage')).AdminCommitActionsPage }));
+
 type Project = { id: number; slug: string; name: string; requireLoginToView: boolean; allowNonMemberSubmit: boolean; role?: string | null };
 type Author = { displayName: string };
 type Label = { id: number; name: string; description: string; color: string };
@@ -16,7 +19,7 @@ type Milestone = { id: number; title: string; description: string; state: string
 type Catalog = { labels: Label[]; milestones: Milestone[] };
 type Issue = { number: number; title: string; body: string; state: string; updatedAt: string; author: Author; labels: { label: Label }[]; milestone: Milestone | null };
 type ProjectAttachment = { id: number; url: string; fileName: string; canDelete: boolean };
-type IssueDetail = { project: Project; issue: Issue & { comments: { id: number; body: string; author: Author }[] }; canEdit: boolean };
+type IssueDetail = { project: Project; issue: Issue & { codeReferences: { id: number; title: string; url: string }[]; comments: { id: number; body: string; author: Author }[] }; canEdit: boolean };
 
 const projectPath = (slug: string) => `/p/${encodeURIComponent(slug)}`;
 const projectApi = (slug: string) => `/projects/${encodeURIComponent(slug)}`;
@@ -243,6 +246,12 @@ export function ProjectIssuePage() {
         ) : <p className="whitespace-pre-wrap break-words">{issue.body}</p>}
         {canEdit && <Button type="button" onClick={() => setEditing(!editing)}>{editing ? '取消编辑' : '编辑 Issue'}</Button>}
       </article>
+      {issue.codeReferences.length > 0 && <section className="space-y-2">
+        <h2 className="font-semibold">云效代码关联</h2>
+        <ul>{issue.codeReferences.map((reference) => <li key={reference.id}>
+          {/^https?:\/\//i.test(reference.url) ? <a href={reference.url} target="_blank" rel="noreferrer">{reference.title}</a> : reference.title}
+        </li>)}</ul>
+      </section>}
       <ProjectAttachments slug={slug} endpoint={endpoint} canUpload={canEdit} />
       <section className="space-y-4">
         <h2 className="font-semibold">评论</h2>
@@ -311,6 +320,7 @@ export function ProjectSettingsPage() {
   const { user } = useAuth();
   const client = useQueryClient();
   const endpoint = projectApi(slug);
+  const [section, setSection] = useSearchParams();
   const settings = useQuery({ queryKey: ['project', slug, 'settings', user?.id], queryFn: () => api<Project>(endpoint), retry: false });
   const save = useMutation({
     mutationFn: (form: FormData) => api<Project>(endpoint, { method: 'PATCH', ...jsonBody({
@@ -329,6 +339,14 @@ export function ProjectSettingsPage() {
     <ProjectLayout>
       <Link to={`${projectPath(slug)}/issues`}>返回 Issue 列表</Link>
       <h1 className="text-2xl font-semibold">{project.name} · 项目设置</h1>
+      <nav aria-label="设置分类" className="flex gap-4">
+        <Button type="button" variant="ghost" onClick={() => setSection({})}>常规</Button>
+        <Button type="button" variant="ghost" onClick={() => setSection({ section: 'yunxiao' })}>云效联动</Button>
+        <Button type="button" variant="ghost" onClick={() => setSection({ section: 'commit-actions' })}>提交操作</Button>
+      </nav>
+      {section.get('section') === 'yunxiao' ? <Suspense fallback={<Spinner />}><YunxiaoSettings key={slug} endpoint={`${endpoint}/settings/integrations/yunxiao`} /></Suspense>
+        : section.get('section') === 'commit-actions' ? <Suspense fallback={<Spinner />}><CommitActionSettings key={slug} projectEndpoint={endpoint} /></Suspense>
+        : <>
       <form className="grid max-w-lg gap-4 rounded-lg border p-4" onSubmit={(event) => {
         event.preventDefault();
         save.mutate(new FormData(event.currentTarget));
@@ -351,7 +369,7 @@ export function ProjectSettingsPage() {
         {addMember.error && <ProjectError error={addMember.error} />}
         {addMember.isSuccess && <p role="status">成员已更新。</p>}
         <Button type="submit" loading={addMember.isPending}>保存成员</Button>
-      </form>
+      </form></>}
     </ProjectLayout>
   );
 }

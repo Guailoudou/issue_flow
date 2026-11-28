@@ -1,4 +1,4 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { PrismaClient } from "@prisma/client";
 import bcrypt from "bcryptjs";
 import { adminPlatformSettingSchema, commitActionSchema, createUserSchema, labelSchema, milestoneSchema, resetPasswordSchema, updateUserRolesSchema, updateUserSchema } from "@issueflow/shared";
@@ -94,36 +94,7 @@ export async function adminRoutes(app: FastifyInstance, prisma: PrismaClient, ai
   app.put("/admin/labels/:id", { preHandler: app.requireAdmin }, async (request) => prisma.label.update({ where: { projectId: null, id: parseId((request.params as { id: string }).id) }, data: labelSchema.parse(request.body) }));
   app.delete("/admin/labels/:id", { preHandler: app.requireAdmin }, async (request) => { await prisma.label.delete({ where: { projectId: null, id: parseId((request.params as { id: string }).id) } }); return { ok: true }; });
 
-  app.get("/admin/commit-actions", { preHandler: app.requireAdmin }, async () => ({
-    items: await prisma.commitAction.findMany({ orderBy: [{ isSystem: "desc" }, { createdAt: "asc" }], include: { labels: { include: { label: true } } } }),
-  }));
-  app.post("/admin/commit-actions", { preHandler: app.requireAdmin }, async (request, reply) => {
-    const input = commitActionSchema.parse(request.body);
-    const labelIds = [...new Set(input.labelIds)];
-    if (await prisma.label.count({ where: { projectId: null, id: { in: labelIds } } }) !== labelIds.length) throw new ApiError(400, "INVALID_LABEL", "One or more labels do not exist");
-    reply.status(201);
-    return prisma.commitAction.create({ data: { name: input.name, keyword: input.keyword, state: input.state, labels: { create: labelIds.map((labelId) => ({ labelId })) } }, include: { labels: { include: { label: true } } } });
-  });
-  app.put("/admin/commit-actions/:id", { preHandler: app.requireAdmin }, async (request) => {
-    const id = parseId((request.params as { id: string }).id);
-    const input = commitActionSchema.parse(request.body);
-    const labelIds = [...new Set(input.labelIds)];
-    if (await prisma.label.count({ where: { projectId: null, id: { in: labelIds } } }) !== labelIds.length) throw new ApiError(400, "INVALID_LABEL", "One or more labels do not exist");
-    return prisma.$transaction(async (tx) => {
-      await tx.commitAction.update({ where: { id }, data: { name: input.name, keyword: input.keyword, state: input.state } });
-      await tx.commitActionLabel.deleteMany({ where: { actionId: id } });
-      if (labelIds.length) await tx.commitActionLabel.createMany({ data: labelIds.map((labelId) => ({ actionId: id, labelId })) });
-      return tx.commitAction.findUniqueOrThrow({ where: { id }, include: { labels: { include: { label: true } } } });
-    });
-  });
-  app.delete("/admin/commit-actions/:id", { preHandler: app.requireAdmin }, async (request) => {
-    const id = parseId((request.params as { id: string }).id);
-    const action = await prisma.commitAction.findUnique({ where: { id } });
-    if (!action) throw new ApiError(404, "COMMIT_ACTION_NOT_FOUND", "Commit action not found");
-    if (action.isSystem) throw new ApiError(409, "SYSTEM_COMMIT_ACTION", "System commit actions cannot be deleted");
-    await prisma.commitAction.delete({ where: { id } });
-    return { ok: true };
-  });
+  await commitActionRoutes(app, prisma);
 
   app.get("/milestones", { preHandler: app.authenticate }, async () => ({ items: await prisma.milestone.findMany({ where: { projectId: null }, orderBy: { createdAt: "desc" }, include: { _count: { select: { issues: true } } } }) }));
   app.post("/admin/milestones", { preHandler: app.requireAdmin }, async (request, reply) => {
@@ -144,5 +115,53 @@ export async function adminRoutes(app: FastifyInstance, prisma: PrismaClient, ai
       prisma.comment.count({ where: { issue: { projectId: null }, createdAt: { gte: since } } }), prisma.timelineEvent.findMany({ where: { issue: { projectId: null } }, take: 10, orderBy: { createdAt: "desc" }, include: { actor: true, issue: { select: { id: true, title: true } } } }),
     ]);
     return { users, activeUsers, openIssues, closedIssues, recentIssues, recentComments, activity: activity.map((event) => ({ ...event, actor: publicUser(event.actor), data: JSON.parse(event.data) })) };
+  });
+}
+
+
+export async function commitActionRoutes(
+  app: FastifyInstance,
+  prisma: PrismaClient,
+  projectScope?: (request: FastifyRequest, reply: FastifyReply) => Promise<number>,
+) {
+  const endpoint = projectScope ? "/projects/:slug/settings/commit-actions" : "/admin/commit-actions";
+  async function scope(request: FastifyRequest, reply: FastifyReply) {
+    if (projectScope) return projectScope(request, reply);
+    await app.requireAdmin(request, reply);
+    return null;
+  }
+
+  app.get(endpoint, async (request, reply) => ({
+    items: await prisma.commitAction.findMany({ where: { projectId: await scope(request, reply) }, orderBy: [{ isSystem: "desc" }, { createdAt: "asc" }], include: { labels: { include: { label: true } } } }),
+  }));
+  app.post(endpoint, async (request, reply) => {
+    const projectId = await scope(request, reply);
+    const input = commitActionSchema.parse(request.body);
+    const labelIds = [...new Set(input.labelIds)];
+    if (await prisma.label.count({ where: { projectId, id: { in: labelIds } } }) !== labelIds.length) throw new ApiError(400, "INVALID_LABEL", "One or more labels do not exist");
+    reply.status(201);
+    return prisma.commitAction.create({ data: { projectId, name: input.name, keyword: input.keyword, state: input.state, labels: { create: labelIds.map((labelId) => ({ labelId })) } }, include: { labels: { include: { label: true } } } });
+  });
+  app.put(`${endpoint}/:id`, async (request, reply) => {
+    const projectId = await scope(request, reply);
+    const id = parseId((request.params as { id: string }).id);
+    const input = commitActionSchema.parse(request.body);
+    const labelIds = [...new Set(input.labelIds)];
+    if (await prisma.label.count({ where: { projectId, id: { in: labelIds } } }) !== labelIds.length) throw new ApiError(400, "INVALID_LABEL", "One or more labels do not exist");
+    return prisma.$transaction(async (tx) => {
+      await tx.commitAction.update({ where: { id, projectId }, data: { name: input.name, keyword: input.keyword, state: input.state } });
+      await tx.commitActionLabel.deleteMany({ where: { actionId: id } });
+      if (labelIds.length) await tx.commitActionLabel.createMany({ data: labelIds.map((labelId) => ({ actionId: id, labelId })) });
+      return tx.commitAction.findUniqueOrThrow({ where: { id }, include: { labels: { include: { label: true } } } });
+    });
+  });
+  app.delete(`${endpoint}/:id`, async (request, reply) => {
+    const projectId = await scope(request, reply);
+    const id = parseId((request.params as { id: string }).id);
+    const action = await prisma.commitAction.findUnique({ where: { id, projectId } });
+    if (!action) throw new ApiError(404, "COMMIT_ACTION_NOT_FOUND", "Commit action not found");
+    if (action.isSystem) throw new ApiError(409, "SYSTEM_COMMIT_ACTION", "System commit actions cannot be deleted");
+    await prisma.commitAction.delete({ where: { id } });
+    return { ok: true };
   });
 }
