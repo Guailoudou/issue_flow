@@ -13,7 +13,7 @@ export const parseId = (value: unknown) => {
 };
 
 export async function issueAccess(prisma: PrismaClient, issueId: number, user: UserWithRoles, mode: "edit" | "manage") {
-  const issue = await prisma.issue.findUnique({ where: { id: issueId }, include: { assignees: true } });
+  const issue = await prisma.issue.findUnique({ where: { id: issueId, projectId: null }, include: { assignees: true } });
   if (!issue) throw new ApiError(404, "ISSUE_NOT_FOUND", "Issue not found");
   const assigned = issue.assignees.some((item) => item.userId === user.id);
   const allowed = isAdmin(user) || issue.authorId === user.id || (mode === "manage" && assigned);

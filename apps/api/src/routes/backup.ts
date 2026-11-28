@@ -74,12 +74,22 @@ function restoredRows(rows: Row[], dateFields: readonly string[]) {
   });
 }
 
+async function requireLegacyBackup(prisma: Pick<PrismaClient, "project">) {
+  if (await prisma.project.findFirst({ select: { id: true } })) {
+    throw new ApiError(409, "PROJECT_BACKUP_REQUIRED", "全局备份不支持项目数据");
+  }
+}
+
 export async function backupRoutes(app: FastifyInstance, prisma: PrismaClient, options: AttachmentRouteOptions = {}) {
   const uploadDir = resolveUploadDir(options.uploadDir);
 
   app.get("/admin/backup/export", { preHandler: app.requireAdmin }, async (_request, reply) => {
-    const data: Record<string, Row[]> = {};
-    for (const [name] of modelSpecs) data[name] = await delegate(prisma, name).findMany();
+    const data = await prisma.$transaction(async (tx) => {
+      await requireLegacyBackup(tx);
+      const rows: Record<string, Row[]> = {};
+      for (const [name] of modelSpecs) rows[name] = await delegate(tx, name).findMany();
+      return rows;
+    }, { timeout: 120_000 });
     const attachmentContents = [];
     for (const attachment of data.issueAttachment ?? []) {
       const attachmentId = Number(attachment.id);
@@ -94,6 +104,7 @@ export async function backupRoutes(app: FastifyInstance, prisma: PrismaClient, o
   });
 
   app.post("/admin/backup/import", { preHandler: app.requireAdmin }, async (request) => {
+    await requireLegacyBackup(prisma);
     if ((request.query as { confirm?: string }).confirm !== "OVERWRITE") throw new ApiError(400, "BACKUP_CONFIRMATION_REQUIRED", "Import confirmation is required");
     let part;
     try { part = await request.file({ limits: { files: 1, parts: 2, fileSize: MAX_BACKUP_SIZE } }); }
@@ -146,6 +157,7 @@ export async function backupRoutes(app: FastifyInstance, prisma: PrismaClient, o
     const oldSetting = await prisma.ossSetting.findUnique({ where: { id: 1 } });
     try {
       await prisma.$transaction(async (tx) => {
+        await requireLegacyBackup(tx);
         for (const [name] of [...modelSpecs].reverse()) await delegate(tx, name).deleteMany();
         await tx.$executeRawUnsafe("DELETE FROM sqlite_sequence");
         for (const [name] of modelSpecs) if (rowsFor(restoredData, name).length) await delegate(tx, name).createMany({ data: rowsFor(restoredData, name) });

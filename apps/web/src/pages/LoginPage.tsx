@@ -31,7 +31,7 @@ export function resolveSafeRedirectTarget(from: unknown): string {
 
   const trimmed = path.trim();
   if (!trimmed || !trimmed.startsWith('/') || trimmed.startsWith('//') || trimmed.includes('\\')) {
-    return '/issues';
+    return '/projects';
   }
 
   return trimmed;

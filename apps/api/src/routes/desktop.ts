@@ -46,9 +46,10 @@ export async function desktopRoutes(app: FastifyInstance, prisma: PrismaClient) 
       notifications: { where: { userId }, orderBy: { createdAt: "desc" as const }, take: 1 },
       _count: { select: { notifications: { where: { userId, readAt: null } } } },
     } satisfies Prisma.IssueInclude;
-    const assignedWhere: Prisma.IssueWhereInput = { state: "OPEN", assignees: { some: { userId } } };
-    const followedWhere: Prisma.IssueWhereInput = { state: "OPEN", subscriptions: { some: { userId } }, NOT: { assignees: { some: { userId } } } };
+    const assignedWhere: Prisma.IssueWhereInput = { projectId: null, state: "OPEN", assignees: { some: { userId } } };
+    const followedWhere: Prisma.IssueWhereInput = { projectId: null, state: "OPEN", subscriptions: { some: { userId } }, NOT: { assignees: { some: { userId } } } };
     const recentlyClosedWhere: Prisma.IssueWhereInput = {
+      projectId: null,
       state: "CLOSED",
       closedAt: { gte: recentlyClosedSince },
       OR: [{ assignees: { some: { userId } } }, { subscriptions: { some: { userId } } }],
@@ -188,7 +189,7 @@ export async function desktopRoutes(app: FastifyInstance, prisma: PrismaClient) 
 
   app.put("/issues/:id/notification-mute", { preHandler: app.authenticate }, async (request) => {
     const issueId = parseId((request.params as { id: string }).id);
-    const issue = await prisma.issue.findUnique({ where: { id: issueId }, select: { id: true, updatedAt: true } });
+    const issue = await prisma.issue.findUnique({ where: { id: issueId, projectId: null }, select: { id: true, updatedAt: true } });
     if (!issue) throw new ApiError(404, "ISSUE_NOT_FOUND", "Issue not found");
     const mute = await prisma.issueNotificationMute.upsert({
       where: { userId_issueId: { userId: request.currentUser.id, issueId } },
@@ -201,7 +202,7 @@ export async function desktopRoutes(app: FastifyInstance, prisma: PrismaClient) 
 
   app.delete("/issues/:id/notification-mute", { preHandler: app.authenticate }, async (request) => {
     const issueId = parseId((request.params as { id: string }).id);
-    const issue = await prisma.issue.findUnique({ where: { id: issueId }, select: { id: true, updatedAt: true } });
+    const issue = await prisma.issue.findUnique({ where: { id: issueId, projectId: null }, select: { id: true, updatedAt: true } });
     if (!issue) throw new ApiError(404, "ISSUE_NOT_FOUND", "Issue not found");
     await prisma.issueNotificationMute.deleteMany({ where: { userId: request.currentUser.id, issueId } });
     app.realtime.publish([request.currentUser.id], { type: "notification-mute.changed", issueId, muted: false });

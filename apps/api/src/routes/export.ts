@@ -1,4 +1,5 @@
-import type { FastifyInstance } from "fastify";
+import path from "node:path";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { Prisma, PrismaClient } from "@prisma/client";
 import ExcelJS from "exceljs";
 import { issueExportQuerySchema } from "@issueflow/shared";
@@ -10,8 +11,9 @@ const HEADERS = [
 ] as const;
 const FEEDBACK_HEADERS = ["问题描述", "类型", "优先级", "状态", "反馈者", "跟进人", "附件", "反馈时间", "备注说明"] as const;
 
-function issueWhere(query: ReturnType<typeof issueExportQuerySchema.parse>): Prisma.IssueWhereInput {
+function issueWhere(query: ReturnType<typeof issueExportQuerySchema.parse>, projectId: number | null): Prisma.IssueWhereInput {
   const commonFilters: Prisma.IssueWhereInput = {
+    projectId,
     ...(query.authorId ? { authorId: query.authorId } : {}),
     ...(query.assigneeId ? { assignees: { some: { userId: query.assigneeId } } } : {}),
     ...(query.labelIds?.length ? { AND: query.labelIds.map((labelId) => ({ labels: { some: { labelId } } })) } : query.labelId ? { labels: { some: { labelId: query.labelId } } } : {}),
@@ -35,9 +37,9 @@ function applyBorders(row: ExcelJS.Row) {
   });
 }
 
-async function createWorkbook(prisma: PrismaClient, uploadDir: string, query: ReturnType<typeof issueExportQuerySchema.parse>, options: AttachmentRouteOptions) {
+async function createWorkbook(prisma: PrismaClient, uploadDir: string, query: ReturnType<typeof issueExportQuerySchema.parse>, options: AttachmentRouteOptions, projectId: number | null) {
   const issues = await prisma.issue.findMany({
-    where: issueWhere(query), orderBy: { [query.sort]: query.order },
+    where: issueWhere(query, projectId), orderBy: { [query.sort]: query.order },
     include: {
       author: { select: { displayName: true } }, milestone: { select: { title: true } },
       assignees: { include: { user: { select: { displayName: true } } } },
@@ -78,7 +80,7 @@ async function createWorkbook(prisma: PrismaClient, uploadDir: string, query: Re
       issue.attachments.length ? `附件：${issue.attachments.length} 个` : "",
     ].filter(Boolean).join("\n");
     const values: Array<string | number | Date | null> = [
-      `#${issue.id} ${issue.title}`, issue.assignees.filter(({ ownerType }) => ownerType === "PRODUCT").map(({ user }) => user.displayName).join("、"), delivered ? "已交付" : "开放", issue.body, "", notes,
+      `#${issue.number ?? issue.id} ${issue.title}`, issue.assignees.filter(({ ownerType }) => ownerType === "PRODUCT").map(({ user }) => user.displayName).join("、"), delivered ? "已交付" : "开放", issue.body, "", notes,
       issue.assignees.filter(({ ownerType }) => ownerType === "DEVELOPMENT").map(({ user }) => user.displayName).join("、"), delivered ? "已交付" : "开发中", "",
       issue.createdAt, issue.closedAt, delivered ? 1 : 0, "", delivered ? 1 : 0,
     ];
@@ -123,11 +125,20 @@ async function createWorkbook(prisma: PrismaClient, uploadDir: string, query: Re
   return workbook;
 }
 
-export async function exportRoutes(app: FastifyInstance, prisma: PrismaClient, options: AttachmentRouteOptions = {}) {
+export async function exportRoutes(
+  app: FastifyInstance,
+  prisma: PrismaClient,
+  options: AttachmentRouteOptions = {},
+  projectScope?: (request: FastifyRequest, reply: FastifyReply) => Promise<number>,
+) {
   const uploadDir = resolveUploadDir(options.uploadDir);
-  app.get("/issues/export.xlsx", { preHandler: app.authenticate }, async (request, reply) => {
+  app.get(projectScope ? "/projects/:slug/issues/export.xlsx" : "/issues/export.xlsx", async (request, reply) => {
+    let projectId: number | null = null;
+    if (projectScope) projectId = await projectScope(request, reply);
+    else await app.authenticate(request, reply);
+    const directory = projectId === null ? uploadDir : path.join(uploadDir, "projects", String(projectId));
     const query = issueExportQuerySchema.parse(request.query);
-    const workbook = await createWorkbook(prisma, uploadDir, query, options);
+    const workbook = await createWorkbook(prisma, directory, query, options, projectId);
     const buffer = await workbook.xlsx.writeBuffer();
     const date = new Date().toISOString().slice(0, 10);
     const fileName = `需求进度管理-${date}.xlsx`;

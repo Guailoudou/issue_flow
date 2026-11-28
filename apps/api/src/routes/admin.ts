@@ -139,9 +139,9 @@ export async function adminRoutes(app: FastifyInstance, prisma: PrismaClient, ai
   app.get("/admin/stats", { preHandler: app.requireAdmin }, async () => {
     const since = new Date(Date.now() - 7 * 86400000);
     const [users, activeUsers, openIssues, closedIssues, recentIssues, recentComments, activity] = await Promise.all([
-      prisma.user.count(), prisma.user.count({ where: { active: true } }), prisma.issue.count({ where: { state: "OPEN" } }),
-      prisma.issue.count({ where: { state: "CLOSED" } }), prisma.issue.count({ where: { createdAt: { gte: since } } }),
-      prisma.comment.count({ where: { createdAt: { gte: since } } }), prisma.timelineEvent.findMany({ take: 10, orderBy: { createdAt: "desc" }, include: { actor: true, issue: { select: { id: true, title: true } } } }),
+      prisma.user.count(), prisma.user.count({ where: { active: true } }), prisma.issue.count({ where: { projectId: null, state: "OPEN" } }),
+      prisma.issue.count({ where: { projectId: null, state: "CLOSED" } }), prisma.issue.count({ where: { projectId: null, createdAt: { gte: since } } }),
+      prisma.comment.count({ where: { issue: { projectId: null }, createdAt: { gte: since } } }), prisma.timelineEvent.findMany({ where: { issue: { projectId: null } }, take: 10, orderBy: { createdAt: "desc" }, include: { actor: true, issue: { select: { id: true, title: true } } } }),
     ]);
     return { users, activeUsers, openIssues, closedIssues, recentIssues, recentComments, activity: activity.map((event) => ({ ...event, actor: publicUser(event.actor), data: JSON.parse(event.data) })) };
   });

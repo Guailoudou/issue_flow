@@ -151,7 +151,7 @@ function repositoryWebUrl(payload: JsonObject, integration: YunxiaoIntegration) 
 
 async function existingIssueIds(tx: Prisma.TransactionClient, ids: number[]) {
   if (!ids.length) return new Set<number>();
-  return new Set((await tx.issue.findMany({ where: { id: { in: ids } }, select: { id: true } })).map((issue) => issue.id));
+  return new Set((await tx.issue.findMany({ where: { id: { in: ids }, projectId: null }, select: { id: true } })).map((issue) => issue.id));
 }
 
 async function createIssueNotifications(
@@ -446,7 +446,7 @@ export async function yunxiaoRoutes(app: FastifyInstance, prisma: PrismaClient, 
 
   app.get("/issues/:id/code-references", { preHandler: app.authenticate }, async (request) => {
     const issueId = parseId((request.params as { id: string }).id);
-    if (!await prisma.issue.findUnique({ where: { id: issueId }, select: { id: true } })) throw new ApiError(404, "ISSUE_NOT_FOUND", "Issue not found");
+    if (!await prisma.issue.findUnique({ where: { id: issueId, projectId: null }, select: { id: true } })) throw new ApiError(404, "ISSUE_NOT_FOUND", "Issue not found");
     return { references: await prisma.codeReference.findMany({ where: { issueId }, orderBy: [{ type: "asc" }, { updatedAt: "desc" }] }) };
   });
 }

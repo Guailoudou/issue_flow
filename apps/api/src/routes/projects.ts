@@ -1,0 +1,230 @@
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { PrismaClient } from "@prisma/client";
+import { createIssueSchema, issueQuerySchema, updateIssueSchema } from "@issueflow/shared";
+import { z } from "zod";
+import { COOKIE_NAME } from "../auth";
+import { ApiError } from "../errors";
+import { parseId, timelineData } from "../utils";
+import { exportRoutes } from "./export";
+import { attachmentRoutes, type AttachmentRouteOptions } from "./attachments";
+
+const projectSettings = z.object({
+  name: z.string().trim().min(1).max(100),
+  requireLoginToView: z.boolean(),
+  allowNonMemberSubmit: z.boolean(),
+});
+const newProject = projectSettings.pick({ name: true }).extend({
+  slug: z.string().min(1).max(50).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
+});
+const projectSelect = {
+  id: true, slug: true, name: true, requireLoginToView: true, allowNonMemberSubmit: true,
+} as const;
+const authorSelect = { id: true, displayName: true } as const;
+const issueSelect = {
+  number: true, title: true, body: true, state: true, createdAt: true, updatedAt: true,
+  author: { select: authorSelect },
+} as const;
+const issueInput = createIssueSchema.pick({ title: true, body: true }).strict();
+const issueEdit = updateIssueSchema.pick({ title: true, body: true, state: true, updatedAt: true })
+  .strict().refine(({ title, body, state }) => title !== undefined || body !== undefined || state !== undefined);
+const commentInput = z.object({ body: z.string().trim().min(1).max(20_000) }).strict();
+type ProjectParams = { slug: string; number: string };
+
+export async function projectRoutes(app: FastifyInstance, prisma: PrismaClient, attachments?: AttachmentRouteOptions) {
+  async function context(request: FastifyRequest, reply: FastifyReply, access: "read" | "write" | "admin") {
+    const { slug } = request.params as ProjectParams;
+    const project = await prisma.project.findUnique({ where: { slug }, select: projectSelect });
+    if (!project) throw new ApiError(404, "PROJECT_NOT_FOUND", "项目不存在");
+    reply.header("Cache-Control", "private, no-store");
+
+    if (access !== "read" || project.requireLoginToView) {
+      await app.authenticate(request, reply);
+    } else if (request.headers.authorization !== undefined || request.cookies[COOKIE_NAME]) {
+      try {
+        await app.authenticate(request, reply);
+      } catch (error) {
+        if (!(error instanceof ApiError) || error.status !== 401) throw error;
+      }
+    }
+
+    const userId = request.currentUser?.id;
+    const member = userId === undefined ? null : await prisma.projectMember.findUnique({
+      where: { projectId_userId: { projectId: project.id, userId } },
+    });
+    if (access === "admin" && member?.role !== "ADMIN") throw new ApiError(403, "FORBIDDEN", "需要项目管理员权限");
+    return { project, role: member?.role ?? null };
+  }
+
+  function requireSubmit(role: string | null, allowNonMember: boolean) {
+    if (role === "ADMIN" || role === "MEMBER" || (role === null && allowNonMember)) return;
+    throw new ApiError(403, "FORBIDDEN", "没有在此项目发布内容的权限");
+  }
+
+  async function findIssue(projectId: number, rawNumber: string) {
+    const issue = await prisma.issue.findUnique({
+      where: { projectId_number: { projectId, number: parseId(rawNumber) } },
+      select: { id: true, authorId: true, state: true },
+    });
+    if (!issue) throw new ApiError(404, "ISSUE_NOT_FOUND", "Issue 不存在");
+    return issue;
+  }
+
+  app.get("/projects", { preHandler: app.authenticate }, async (request) => ({
+    items: await prisma.project.findMany({
+      where: { members: { some: { userId: request.currentUser.id } } },
+      select: projectSelect,
+      orderBy: [{ name: "asc" }, { slug: "asc" }],
+    }),
+  }));
+
+  app.post("/projects", { preHandler: app.authenticate }, async (request, reply) => {
+    if (request.currentUser.role !== "ADMIN") throw new ApiError(403, "FORBIDDEN", "需要平台管理员权限");
+    const input = newProject.parse(request.body);
+    const project = await prisma.project.create({
+      data: { ...input, members: { create: { userId: request.currentUser.id, role: "ADMIN" } } },
+      select: projectSelect,
+    });
+    return reply.code(201).send(project);
+  });
+
+  app.get<{ Params: ProjectParams }>("/projects/:slug", async (request, reply) => {
+    const { project, role } = await context(request, reply, "read");
+    return { ...project, role };
+  });
+
+  app.patch<{ Params: ProjectParams }>("/projects/:slug", async (request, reply) => {
+    const { project } = await context(request, reply, "admin");
+    const { name, requireLoginToView, allowNonMemberSubmit } = projectSettings.partial().strict().parse(request.body);
+    return prisma.project.update({
+      where: { id: project.id },
+      data: {
+        ...(name !== undefined ? { name } : {}),
+        ...(requireLoginToView !== undefined ? { requireLoginToView } : {}),
+        ...(allowNonMemberSubmit !== undefined ? { allowNonMemberSubmit } : {}),
+      },
+      select: projectSelect,
+    });
+  });
+
+  app.put<{ Params: ProjectParams }>("/projects/:slug/members", async (request, reply) => {
+    const { project } = await context(request, reply, "admin");
+    const { username, role } = z.object({
+      username: z.string().trim().min(1).max(100),
+      role: z.enum(["ADMIN", "MEMBER", "VIEWER"]),
+    }).parse(request.body);
+    const user = await prisma.user.findUnique({ where: { username, active: true }, select: authorSelect });
+    if (!user) throw new ApiError(404, "USER_NOT_FOUND", "找不到该账号");
+    if (user.id === request.currentUser.id && role !== "ADMIN") throw new ApiError(409, "PROJECT_ADMIN_REQUIRED", "不能降级自己的项目管理员权限");
+    const key = { projectId: project.id, userId: user.id };
+    await prisma.projectMember.upsert({ where: { projectId_userId: key }, create: { ...key, role }, update: { role } });
+    return { user, role };
+  });
+
+  app.get<{ Params: ProjectParams }>("/projects/:slug/issues", async (request, reply) => {
+    const { project, role } = await context(request, reply, "read");
+    const { q, state, page, pageSize = 20, sort, order } = issueQuerySchema
+      .pick({ q: true, state: true, page: true, pageSize: true, sort: true, order: true }).parse(request.query);
+    const where = {
+      projectId: project.id, ...(state ? { state } : {}),
+      ...(q ? { OR: [{ title: { contains: q } }, { body: { contains: q } }] } : {}),
+    };
+    const [items, total] = await prisma.$transaction([
+      prisma.issue.findMany({ where, select: issueSelect, orderBy: [{ [sort]: order }, { id: "desc" }], skip: (page - 1) * pageSize, take: pageSize }),
+      prisma.issue.count({ where }),
+    ]);
+    return { project: { ...project, role }, items, pagination: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) } };
+  });
+
+  app.get<{ Params: ProjectParams }>("/projects/:slug/issues/:number", async (request, reply) => {
+    const { project, role } = await context(request, reply, "read");
+    const issue = await prisma.issue.findUnique({
+      where: { projectId_number: { projectId: project.id, number: parseId(request.params.number) } },
+      select: {
+        ...issueSelect,
+        comments: { where: { deletedAt: null }, orderBy: [{ createdAt: "asc" }, { id: "asc" }], select: {
+          id: true, body: true, createdAt: true, author: { select: authorSelect },
+        } },
+      },
+    });
+    if (!issue) throw new ApiError(404, "ISSUE_NOT_FOUND", "Issue 不存在");
+    const canEdit = role === "ADMIN" || (role !== "VIEWER" && issue.author.id === request.currentUser?.id);
+    return { project: { ...project, role }, issue, canEdit };
+  });
+
+  app.post<{ Params: ProjectParams }>("/projects/:slug/issues", async (request, reply) => {
+    const { project, role } = await context(request, reply, "write");
+    requireSubmit(role, project.allowNonMemberSubmit);
+    const input = issueInput.parse(request.body);
+    const authorId = request.currentUser.id;
+    const issue = await prisma.$transaction(async (tx) => {
+      const { nextIssueNumber } = await tx.project.update({
+        where: { id: project.id }, data: { nextIssueNumber: { increment: 1 } }, select: { nextIssueNumber: true },
+      });
+      return tx.issue.create({
+        data: { ...input, projectId: project.id, number: nextIssueNumber - 1, authorId,
+          timeline: { create: { actorId: authorId, type: "ISSUE_CREATED", data: timelineData({ title: input.title }) } } },
+        select: issueSelect,
+      });
+    });
+    return reply.code(201).send(issue);
+  });
+
+  app.patch<{ Params: ProjectParams }>("/projects/:slug/issues/:number", async (request, reply) => {
+    const { project, role } = await context(request, reply, "write");
+    const { id, authorId, state: previousState } = await findIssue(project.id, request.params.number);
+    if (role !== "ADMIN" && (role === "VIEWER" || authorId !== request.currentUser.id)) {
+      throw new ApiError(403, "FORBIDDEN", "没有编辑该 Issue 的权限");
+    }
+    const { updatedAt, title, body, state } = issueEdit.parse(request.body);
+    const stateChanged = state !== undefined && state !== previousState;
+    const previousUpdate = new Date(updatedAt);
+    return prisma.$transaction(async (tx) => {
+      const result = await tx.issue.updateMany({
+        where: { id, projectId: project.id, updatedAt: previousUpdate },
+        data: {
+          ...(title !== undefined ? { title } : {}),
+          ...(body !== undefined ? { body } : {}),
+          updatedAt: new Date(Math.max(Date.now(), previousUpdate.getTime() + 1)),
+          ...(stateChanged ? { state, closedAt: state === "CLOSED" ? new Date() : null } : {}),
+        },
+      });
+      if (!result.count) throw new ApiError(409, "ISSUE_CONFLICT", "Issue 已更新，请刷新后重试");
+      if (stateChanged) {
+        await tx.timelineEvent.create({ data: {
+          issueId: id, actorId: request.currentUser.id,
+          type: state === "CLOSED" ? "ISSUE_CLOSED" : "ISSUE_REOPENED",
+          data: timelineData({ from: previousState, to: state }),
+        } });
+      }
+      return tx.issue.findUniqueOrThrow({ where: { id }, select: issueSelect });
+    });
+  });
+
+  app.post<{ Params: ProjectParams }>("/projects/:slug/issues/:number/comments", async (request, reply) => {
+    const { project, role } = await context(request, reply, "write");
+    requireSubmit(role, project.allowNonMemberSubmit);
+    const { id } = await findIssue(project.id, request.params.number);
+    const { body } = commentInput.parse(request.body);
+    const comment = await prisma.$transaction(async (tx) => {
+      await tx.issue.update({ where: { id }, data: { updatedAt: new Date() } });
+      return tx.comment.create({
+        data: { issueId: id, authorId: request.currentUser.id, body },
+        select: { id: true, body: true, createdAt: true, author: { select: authorSelect } },
+      });
+    });
+    return reply.code(201).send(comment);
+  });
+
+  await exportRoutes(app, prisma, attachments, async (request, reply) => (await context(request, reply, "read")).project.id);
+  await attachmentRoutes(app, prisma, attachments, async (request, reply, write, issueRoute) => {
+    const { project, role } = await context(request, reply, write ? "write" : "read");
+    const { id } = request.params as { id: string };
+    const issueId = issueRoute
+      ? (await findIssue(project.id, id)).id
+      : undefined;
+    return {
+      projectId: project.id, projectAdmin: role === "ADMIN", readOnly: role === "VIEWER", ...(issueId !== undefined ? { issueId } : {}),
+      baseUrl: `/api/projects/${project.slug}`,
+    };
+  });
+}

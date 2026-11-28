@@ -30,6 +30,12 @@ const AdminYunxiaoPage = lazyPage(() => import('./pages/admin/AdminYunxiaoPage')
 const AdminOssPage = lazyPage(() => import('./pages/admin/AdminOssPage'), 'AdminOssPage');
 const AdminBackupPage = lazyPage(() => import('./pages/admin/AdminBackupPage'), 'AdminBackupPage');
 
+const ProjectsPage = lazyPage(() => import('./pages/ProjectPages'), 'ProjectsPage');
+const ProjectIssuesPage = lazyPage(() => import('./pages/ProjectPages'), 'ProjectIssuesPage');
+const ProjectIssuePage = lazyPage(() => import('./pages/ProjectPages'), 'ProjectIssuePage');
+const ProjectNewIssuePage = lazyPage(() => import('./pages/ProjectPages'), 'ProjectNewIssuePage');
+const ProjectSettingsPage = lazyPage(() => import('./pages/ProjectPages'), 'ProjectSettingsPage');
+
 function RouteLoading() {
   return <div className="flex min-h-48 items-center justify-center text-sm text-slate-600" role="status">正在加载页面…</div>;
 }
@@ -40,9 +46,15 @@ export function App() {
       <Routes>
         <Route path="/login" element={<LoginPage />} />
         <Route path="/register" element={<RegisterPage />} />
+        <Route index element={<Navigate to="/projects" replace />} />
+        <Route path="p/:slug" element={<Navigate to="issues" replace />} />
+        <Route path="p/:slug/issues" element={<ProjectIssuesPage />} />
+        <Route path="p/:slug/issues/:number" element={<ProjectIssuePage />} />
         <Route element={<RequireAuth />}>
+          <Route path="projects" element={<ProjectsPage />} />
+          <Route path="p/:slug/issues/new" element={<ProjectNewIssuePage />} />
+          <Route path="p/:slug/settings" element={<ProjectSettingsPage />} />
           <Route element={<AppShell />}>
-            <Route index element={<Navigate to="/issues" replace />} />
             <Route path="issues" element={<IssueListPage />} />
             <Route path="issues/new" element={<NewIssuePage />} />
             <Route path="issues/:number" element={<IssueDetailPage />} />

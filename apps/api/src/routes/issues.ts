@@ -47,6 +47,7 @@ export async function issueRoutes(app: FastifyInstance, prisma: PrismaClient, ai
     const setting = await prisma.platformSetting.findUniqueOrThrow({ where: { id: 1 } });
     const pageSize = query.pageSize ?? setting.defaultPageSize;
     const where: Prisma.IssueWhereInput = {
+      projectId: null,
       ...(query.state ? { state: query.state } : {}), ...(query.authorId ? { authorId: query.authorId } : {}),
       ...(query.assigneeId ? { assignees: { some: { userId: query.assigneeId } } } : {}),
       ...(query.labelIds?.length ? { AND: query.labelIds.map((labelId) => ({ labels: { some: { labelId } } })) } : query.labelId ? { labels: { some: { labelId: query.labelId } } } : {}),
@@ -62,7 +63,7 @@ export async function issueRoutes(app: FastifyInstance, prisma: PrismaClient, ai
 
   app.get("/issues/:id", { preHandler: app.authenticate }, async (request) => {
     const id = parseId((request.params as { id: string }).id);
-    const issue = await prisma.issue.findUnique({ where: { id }, include: { ...issueInclude,
+    const issue = await prisma.issue.findUnique({ where: { id, projectId: null }, include: { ...issueInclude,
       comments: { orderBy: { createdAt: "asc" }, include: { author: { select: userSelect } } },
       timeline: { orderBy: { createdAt: "asc" }, include: { actor: { select: userSelect } } },
       codeReferences: { orderBy: { updatedAt: "asc" } },
@@ -170,7 +171,7 @@ export async function issueRoutes(app: FastifyInstance, prisma: PrismaClient, ai
 
   app.put("/issues/:id/subscription", { preHandler: app.authenticate }, async (request) => {
     const issueId = parseId((request.params as { id: string }).id); const { subscribed } = subscriptionSchema.parse(request.body);
-    if (!(await prisma.issue.findUnique({ where: { id: issueId }, select: { id: true } }))) throw new ApiError(404, "ISSUE_NOT_FOUND", "Issue not found");
+    if (!(await prisma.issue.findUnique({ where: { id: issueId, projectId: null }, select: { id: true } }))) throw new ApiError(404, "ISSUE_NOT_FOUND", "Issue not found");
     if (subscribed) await prisma.subscription.upsert({ where: { issueId_userId: { issueId, userId: request.currentUser.id } }, update: {}, create: { issueId, userId: request.currentUser.id } });
     else await prisma.subscription.deleteMany({ where: { issueId, userId: request.currentUser.id } });
     app.realtime.publish([request.currentUser.id], { type: "subscription.changed", issueId, subscribed });

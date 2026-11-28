@@ -30,6 +30,7 @@ model User {
   notifications          Notification[]
   attachments            IssueAttachment[]       @relation("AttachmentUploader")
   businessRoles          UserRole[]
+  projectMemberships     ProjectMember[]
 
   @@index([active])
 }
@@ -116,6 +117,28 @@ model PlatformSetting {
   updatedAt            DateTime @updatedAt
 }
 
+model Project {
+  id                    Int             @id @default(autoincrement())
+  slug                  String          @unique
+  name                  String
+  requireLoginToView    Boolean         @default(false)
+  allowNonMemberSubmit  Boolean         @default(true)
+  nextIssueNumber       Int             @default(1)
+  members               ProjectMember[]
+  issues                Issue[]
+}
+
+model ProjectMember {
+  projectId Int
+  userId    Int
+  role      String  @default("MEMBER")
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  user      User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([projectId, userId])
+  @@index([userId])
+}
+
 model Issue {
   id                Int                     @id @default(autoincrement())
   title             String
@@ -126,6 +149,9 @@ model Issue {
   createdAt         DateTime                @default(now())
   updatedAt         DateTime                @updatedAt
   closedAt          DateTime?
+  projectId         Int?
+  number            Int?
+  project           Project?                @relation(fields: [projectId], references: [id], onDelete: Restrict)
   isProductIssue    Boolean                 @default(false)
   author            User                    @relation("IssueAuthor", fields: [authorId], references: [id], onDelete: Restrict)
   milestone         Milestone?              @relation(fields: [milestoneId], references: [id], onDelete: SetNull)
@@ -139,6 +165,8 @@ model Issue {
   codeReferences    CodeReference[]
   attachments       IssueAttachment[]
 
+  @@unique([projectId, number])
+  @@index([projectId, state, updatedAt])
   @@index([state, updatedAt])
   @@index([authorId])
   @@index([milestoneId])
