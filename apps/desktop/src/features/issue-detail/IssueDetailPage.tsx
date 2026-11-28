@@ -124,6 +124,7 @@ export function IssueDetailPage({
   const isOpen = issue.state === 'OPEN';
 
   const handleToggleState = async () => {
+    if (issue.canEdit === false) return;
     if (isOffline) {
       setActionError('当前处于离线状态，无法修改 Issue 状态');
       return;
@@ -137,6 +138,7 @@ export function IssueDetailPage({
         issue.id,
         nextState,
         issue.updatedAt,
+        ...(issue.project ? [issue.project] : []),
       );
       // Merge returned fields first
       setIssue((prev) => ({
@@ -181,6 +183,7 @@ export function IssueDetailPage({
         issue.id,
         rollbackState,
         serverUpdatedAt,
+        ...(issue.project ? [issue.project] : []),
       );
       setIssue((prev) => ({
         ...prev,
@@ -204,7 +207,7 @@ export function IssueDetailPage({
     setActionError(null);
 
     try {
-      await tauriBridge.setIssueSubscription(issue.id, nextSub);
+      await tauriBridge.setIssueSubscription(issue.id, nextSub, ...(issue.project ? [issue.project] : []));
       setIssue((prev) => ({ ...prev, subscribed: nextSub }));
       onRefresh();
     } catch (err) {
@@ -224,7 +227,7 @@ export function IssueDetailPage({
     setActionError(null);
 
     try {
-      await tauriBridge.setIssueMute(issue.id, nextMute);
+      await tauriBridge.setIssueMute(issue.id, nextMute, ...(issue.project ? [issue.project] : []));
       setIssue((prev) => ({ ...prev, muted: nextMute }));
       onRefresh();
     } catch (err) {
@@ -235,7 +238,7 @@ export function IssueDetailPage({
   };
 
   const handleOpenInWeb = () => {
-    tauriBridge.openMainSite(issue.id).catch(() => {});
+    tauriBridge.openMainSite(issue.id, ...(issue.project ? [issue.project] : [])).catch(() => {});
   };
 
   return (
@@ -264,7 +267,7 @@ export function IssueDetailPage({
           <Badge variant={isOpen ? 'teal' : 'slate'} className="px-2 py-0.5">
             {isOpen ? '进行中' : '已关闭'}
           </Badge>
-          <span className="font-mono text-xs font-bold text-slate-400">#{issue.id}</span>
+          <span className="font-mono text-xs font-bold text-slate-400">{issue.project ? `${issue.project.name} #${issue.project.number}` : `#${issue.id}`}</span>
         </div>
       </header>
 
@@ -397,6 +400,7 @@ export function IssueDetailPage({
             disabled={isOffline}
             loading={isTogglingState}
             onClick={handleToggleState}
+            aria-disabled={issue.canEdit === false}
             className="flex-1 disabled:opacity-50"
             title={isOffline ? '离线只读，暂不可修改状态' : undefined}
             icon={

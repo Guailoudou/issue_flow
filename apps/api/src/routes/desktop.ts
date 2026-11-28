@@ -39,6 +39,7 @@ export async function desktopRoutes(app: FastifyInstance, prisma: PrismaClient) 
     const recentlyClosedSince = new Date(Date.now() - closedDays * 24 * 60 * 60 * 1000);
     const userId = request.currentUser.id;
     const include = {
+      project: { select: { slug: true, name: true, members: { where: { userId }, select: { role: true } } } },
       assignees: { include: { user: { select: userSelect } } },
       labels: { include: { label: true } },
       subscriptions: { where: { userId }, select: { userId: true } },
@@ -46,10 +47,9 @@ export async function desktopRoutes(app: FastifyInstance, prisma: PrismaClient) 
       notifications: { where: { userId }, orderBy: { createdAt: "desc" as const }, take: 1 },
       _count: { select: { notifications: { where: { userId, readAt: null } } } },
     } satisfies Prisma.IssueInclude;
-    const assignedWhere: Prisma.IssueWhereInput = { projectId: null, state: "OPEN", assignees: { some: { userId } } };
-    const followedWhere: Prisma.IssueWhereInput = { projectId: null, state: "OPEN", subscriptions: { some: { userId } }, NOT: { assignees: { some: { userId } } } };
+    const assignedWhere: Prisma.IssueWhereInput = { state: "OPEN", assignees: { some: { userId } } };
+    const followedWhere: Prisma.IssueWhereInput = { state: "OPEN", subscriptions: { some: { userId } }, NOT: { assignees: { some: { userId } } } };
     const recentlyClosedWhere: Prisma.IssueWhereInput = {
-      projectId: null,
       state: "CLOSED",
       closedAt: { gte: recentlyClosedSince },
       OR: [{ assignees: { some: { userId } } }, { subscriptions: { some: { userId } } }],
@@ -101,6 +101,10 @@ export async function desktopRoutes(app: FastifyInstance, prisma: PrismaClient) 
       if (issue.subscriptions.length) relationReasons.push("FOLLOWING");
       return {
         id: issue.id,
+        ...(issue.project && issue.number ? {
+          project: { slug: issue.project.slug, name: issue.project.name, number: issue.number },
+          canEdit: issue.project.members[0]?.role === "ADMIN" || (issue.project.members[0]?.role !== "VIEWER" && issue.authorId === userId),
+        } : {}),
         title: issue.title,
         state: issue.state as "OPEN" | "CLOSED",
         bodyExcerpt: bodyExcerpt(issue.body),

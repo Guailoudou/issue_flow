@@ -141,8 +141,37 @@ pub struct DesktopNotificationItem {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ProjectIssueRef {
+    pub slug: String,
+    pub name: String,
+    pub number: i64,
+}
+
+impl ProjectIssueRef {
+    pub fn issue_path(&self, for_api: bool) -> Result<String, String> {
+        if self.slug.is_empty()
+            || self.slug.len() > 50
+            || !self.slug.split('-').all(|part| {
+                !part.is_empty()
+                    && part.bytes().all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit())
+            })
+            || self.number <= 0
+        {
+            return Err("Invalid project issue reference".into());
+        }
+        let prefix = if for_api { "api/projects" } else { "p" };
+        Ok(format!("{}/{}/issues/{}", prefix, self.slug, self.number))
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DesktopIssueItem {
     pub id: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<ProjectIssueRef>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub can_edit: Option<bool>,
     pub title: String,
     pub state: String,
     pub body_excerpt: String,
@@ -582,11 +611,16 @@ impl ApiHttpClient {
         &self,
         server_url: &str,
         issue_id: i64,
+        project: Option<&ProjectIssueRef>,
         state: &str,
         updated_at: &str,
     ) -> Result<IssueStateUpdateResult, String> {
         let headers = self.auth_headers(server_url)?;
-        let path = format!("api/issues/{}", issue_id);
+        let issue_path = match project {
+            Some(project) => project.issue_path(true)?,
+            None => format!("api/issues/{}", issue_id),
+        };
+        let path = issue_path;
         let url = endpoint_url(server_url, &path)?;
         let payload = serde_json::json!({
             "state": state,
@@ -623,10 +657,15 @@ impl ApiHttpClient {
         &self,
         server_url: &str,
         issue_id: i64,
+        project: Option<&ProjectIssueRef>,
         subscribed: bool,
     ) -> Result<(), String> {
         let headers = self.auth_headers(server_url)?;
-        let path = format!("api/issues/{}/subscription", issue_id);
+        let issue_path = match project {
+            Some(project) => project.issue_path(true)?,
+            None => format!("api/issues/{}", issue_id),
+        };
+        let path = format!("{}/subscription", issue_path);
         let url = endpoint_url(server_url, &path)?;
         let payload = serde_json::json!({ "subscribed": subscribed });
 
@@ -653,10 +692,15 @@ impl ApiHttpClient {
         &self,
         server_url: &str,
         issue_id: i64,
+        project: Option<&ProjectIssueRef>,
         muted: bool,
     ) -> Result<(), String> {
         let headers = self.auth_headers(server_url)?;
-        let path = format!("api/issues/{}/notification-mute", issue_id);
+        let issue_path = match project {
+            Some(project) => project.issue_path(true)?,
+            None => format!("api/issues/{}", issue_id),
+        };
+        let path = format!("{}/notification-mute", issue_path);
         let url = endpoint_url(server_url, &path)?;
 
         let resp = if muted {
@@ -682,7 +726,7 @@ impl ApiHttpClient {
         issue_id: i64,
     ) -> Result<(), String> {
         let headers = self.auth_headers(server_url)?;
-        let path = format!("api/issues/{}/notifications/read", issue_id);
+        let path = format!("api/notifications/issues/{}/read", issue_id);
         let url = endpoint_url(server_url, &path)?;
 
         let resp = self

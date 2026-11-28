@@ -257,6 +257,8 @@ export const desktopLabelSummarySchema = z.object({
 });
 export const desktopIssueSummarySchema = z.object({
   id: idSchema,
+  project: z.object({ slug: z.string().min(1), name: z.string().min(1), number: idSchema }).optional(),
+  canEdit: z.boolean().optional(),
   title: z.string().min(1).max(200),
   state: z.enum(ISSUE_STATES),
   bodyExcerpt: z.string().max(2000),

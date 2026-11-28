@@ -23,7 +23,7 @@ const projectSelect = {
 } as const;
 const authorSelect = { id: true, displayName: true } as const;
 const issueSelect = {
-  number: true, title: true, body: true, state: true, createdAt: true, updatedAt: true,
+  number: true, title: true, body: true, state: true, createdAt: true, updatedAt: true, closedAt: true,
   author: { select: authorSelect },
   labels: { select: { label: true } },
   milestone: true,
@@ -292,7 +292,7 @@ export async function projectRoutes(app: FastifyInstance, prisma: PrismaClient, 
     });
     publishNotifications(app.realtime, notifications);
     await publishChange(id, issue.updatedAt, request.currentUser.id);
-    return issue;
+    return { ...issue, id };
   });
 
   app.post<{ Params: ProjectParams }>("/projects/:slug/issues/:number/comments", async (request, reply) => {
@@ -344,6 +344,27 @@ export async function projectRoutes(app: FastifyInstance, prisma: PrismaClient, 
     app.realtime.publish([userId], { type: "subscription.changed", issueId, subscribed });
     return { subscribed };
   });
+
+  for (const method of ["PUT", "DELETE"] as const) {
+    app.route<{ Params: ProjectParams }>({
+      method, url: "/projects/:slug/issues/:number/notification-mute",
+      async handler(request, reply) {
+        const { project } = await context(request, reply, "write");
+        const { id: issueId } = await findIssue(project.id, request.params.number);
+        const userId = request.currentUser.id;
+        const muted = method === "PUT";
+        if (muted) {
+          await prisma.issueNotificationMute.upsert({
+            where: { userId_issueId: { userId, issueId } }, create: { userId, issueId }, update: {},
+          });
+        } else {
+          await prisma.issueNotificationMute.deleteMany({ where: { userId, issueId } });
+        }
+        app.realtime.publish([userId], { type: "notification-mute.changed", issueId, muted });
+        return { issueId, muted };
+      },
+    });
+  }
 
   await commitActionRoutes(app, prisma, async (request, reply) => (await context(request, reply, "admin")).project.id);
   await yunxiaoRoutes(app, prisma, yunxiao, async (request, reply, requireAdmin) => {

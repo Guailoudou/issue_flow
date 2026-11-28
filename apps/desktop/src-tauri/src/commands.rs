@@ -3,7 +3,7 @@ use crate::http::{
     endpoint_url, validate_server_url, validate_verification_url, ApiHttpClient,
     DesktopOverviewData, DesktopPreferenceData, IssueStateUpdateResult, PairingExchangeResponseRaw,
     PairingExchangeResult, PairingSession, PairingStateManager, PublicPairingCreateResponse,
-    PublicUserInfo, UpdateDesktopPreferencePayload,
+    ProjectIssueRef, PublicUserInfo, UpdateDesktopPreferencePayload,
 };
 use crate::keychain;
 use crate::notifications::NotificationManager;
@@ -342,6 +342,7 @@ pub async fn get_overview(
 #[tauri::command]
 pub async fn update_issue_state(
     issue_id: i64,
+    project: Option<ProjectIssueRef>,
     state: String,
     updated_at: String,
     config_mgr: State<'_, Arc<ConfigManager>>,
@@ -350,13 +351,14 @@ pub async fn update_issue_state(
     let raw_url = config_mgr.get().server_url;
     let server_url = validate_server_url(&raw_url)?;
     http_client
-        .update_issue_state(&server_url, issue_id, &state, &updated_at)
+        .update_issue_state(&server_url, issue_id, project.as_ref(), &state, &updated_at)
         .await
 }
 
 #[tauri::command]
 pub async fn set_issue_subscription(
     issue_id: i64,
+    project: Option<ProjectIssueRef>,
     subscribed: bool,
     config_mgr: State<'_, Arc<ConfigManager>>,
     http_client: State<'_, Arc<ApiHttpClient>>,
@@ -364,13 +366,14 @@ pub async fn set_issue_subscription(
     let raw_url = config_mgr.get().server_url;
     let server_url = validate_server_url(&raw_url)?;
     http_client
-        .set_issue_subscription(&server_url, issue_id, subscribed)
+        .set_issue_subscription(&server_url, issue_id, project.as_ref(), subscribed)
         .await
 }
 
 #[tauri::command]
 pub async fn set_issue_mute(
     issue_id: i64,
+    project: Option<ProjectIssueRef>,
     muted: bool,
     config_mgr: State<'_, Arc<ConfigManager>>,
     http_client: State<'_, Arc<ApiHttpClient>>,
@@ -381,7 +384,7 @@ pub async fn set_issue_mute(
     let snapshot = notif_mgr.context_snapshot(&server_url);
 
     http_client
-        .set_issue_mute(&server_url, issue_id, muted)
+        .set_issue_mute(&server_url, issue_id, project.as_ref(), muted)
         .await?;
 
     if let Some((user_id, gen)) = snapshot {
@@ -836,13 +839,16 @@ pub fn set_focused_issue(
 #[tauri::command]
 pub fn open_main_site(
     issue_id: Option<i64>,
+    project: Option<ProjectIssueRef>,
     config_mgr: State<'_, Arc<ConfigManager>>,
 ) -> Result<(), String> {
     let server_url = config_mgr.get().server_url;
-    let target_url = match issue_id {
-        Some(id) => endpoint_url(&server_url, &format!("issues/{}", id))?,
-        None => endpoint_url(&server_url, "issues")?,
+    let path = match (project, issue_id) {
+        (Some(project), _) => project.issue_path(false)?,
+        (None, Some(id)) => format!("issues/{}", id),
+        (None, None) => "projects".into(),
     };
+    let target_url = endpoint_url(&server_url, &path)?;
 
     open::that(target_url.as_str()).map_err(|e| format!("Failed to open browser: {}", e))
 }

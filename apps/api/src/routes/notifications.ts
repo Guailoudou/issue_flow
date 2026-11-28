@@ -25,8 +25,16 @@ export async function notificationRoutes(app: FastifyInstance, prisma: PrismaCli
   });
   app.patch("/notifications/issues/:issueId/read", { preHandler: app.authenticate }, async (request) => {
     const issueId = parseId((request.params as { issueId: string }).issueId);
-    const result = await prisma.notification.updateMany({ where: { issueId, userId: request.currentUser.id, readAt: null }, data: { readAt: new Date() } });
-    return { ok: true, count: result.count };
+    const userId = request.currentUser.id;
+    const readAt = new Date();
+    const where = { issueId, userId, readAt: null };
+    const ids = await prisma.$transaction(async (tx) => {
+      const rows = await tx.notification.findMany({ where, select: { id: true } });
+      if (rows.length) await tx.notification.updateMany({ where, data: { readAt } });
+      return rows.map(({ id }) => id);
+    });
+    if (ids.length) app.realtime.publish([userId], { type: "notification.read", issueId, notificationIds: ids, readAt: readAt.toISOString() });
+    return { ok: true, count: ids.length };
   });
   app.post("/notifications/read-all", { preHandler: app.authenticate }, async (request) => {
     const project = (request.query as { project?: string }).project;
