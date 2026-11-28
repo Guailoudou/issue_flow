@@ -7,9 +7,10 @@ function localDayBoundary(value: string, endOfDay: boolean) {
   return new Date(`${value}T${endOfDay ? '23:59:59.999' : '00:00:00.000'}`).toISOString();
 }
 
-export function issueExportPath(filters: Filters, range: IssueExportRange, endpoint = '/issues/export.xlsx') {
+export function issueExportPath(filters: Filters, range: IssueExportRange, project?: string) {
   const [sort, order] = filters.sort.split('-') as ['created' | 'updated', 'asc' | 'desc'];
-  return `${endpoint}${queryString({
+  return `/issues/export.xlsx${queryString({
+    project,
     q: filters.q,
     authorId: filters.author,
     assigneeId: filters.assignee,

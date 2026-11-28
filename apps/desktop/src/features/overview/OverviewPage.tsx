@@ -228,15 +228,15 @@ export function OverviewPage({
     setErrorToast(null);
 
     try {
-      const result = await tauriBridge.updateIssueState(issue.id, nextState, issue.updatedAt, ...(issue.project ? [issue.project] : []));
+      const result = await tauriBridge.updateIssueState(issue.id, nextState, issue.updatedAt);
       onRefresh();
 
       // Show 5-second undo toast saving server-returned updatedAt
       setToast({
         message:
           nextState === 'CLOSED'
-            ? `已完成 #${issue.project?.number ?? issue.id} ${issue.title}`
-            : `已重新打开 #${issue.project?.number ?? issue.id}`,
+            ? `已完成 #${issue.id} ${issue.title}`
+            : `已重新打开 #${issue.id}`,
         issue,
         targetState: nextState,
         serverUpdatedAt: result.updatedAt,
@@ -244,7 +244,7 @@ export function OverviewPage({
       });
     } catch (err) {
       if (String(err).includes('STALE_UPDATE')) {
-        setErrorToast(`Issue #${issue.project?.number ?? issue.id} 已被其他人修改，已自动刷新最新数据`);
+        setErrorToast(`Issue #${issue.id} 已被其他人修改，已自动刷新最新数据`);
         onRefresh();
       } else {
         setErrorToast(err instanceof Error ? err.message : String(err));
@@ -265,7 +265,7 @@ export function OverviewPage({
     setToast(null);
 
     try {
-      await tauriBridge.updateIssueState(issue.id, rollbackState, serverUpdatedAt, ...(issue.project ? [issue.project] : []));
+      await tauriBridge.updateIssueState(issue.id, rollbackState, serverUpdatedAt);
       onRefresh();
     } catch (err) {
       setErrorToast(`撤销失败: ${err instanceof Error ? err.message : String(err)}`);

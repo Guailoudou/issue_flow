@@ -32,9 +32,9 @@ export function resolveSafeRedirectTarget(from: unknown): string {
   }
 
   const trimmed = path.trim();
-  if (!trimmed.startsWith('/') || trimmed.startsWith('//') || /[\\\u0000-\u0020\u007f]/.test(trimmed)) return '/projects';
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//') || /[\\\u0000-\u0020\u007f]/.test(trimmed)) return '/issues';
   const normalized = new URL(trimmed, 'https://issueflow.invalid');
-  if (normalized.pathname.startsWith('//') || normalized.pathname === '/login' || normalized.pathname.startsWith('/api/')) return '/projects';
+  if (normalized.pathname.startsWith('//') || normalized.pathname === '/login' || normalized.pathname.startsWith('/api/')) return '/issues';
   return normalized.pathname + normalized.search + normalized.hash;
 }
 

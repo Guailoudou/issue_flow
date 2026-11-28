@@ -1,3 +1,5 @@
+import type { Project } from '../features/projects/projects';
+
 export type Role = 'ADMIN' | 'USER';
 export type BusinessRole = 'MANAGEMENT' | 'DEVELOPMENT' | 'PRODUCT';
 export type IssueStatus = 'OPEN' | 'CLOSED';
@@ -10,11 +12,13 @@ export interface Milestone { id: EntityId; title: string; description?: string; 
 export interface Comment { id: EntityId; body: string; author: User; createdAt: string; updatedAt?: string; deletedAt?: string | null }
 export interface TimelineEvent { id: EntityId; type: string; actor: User; createdAt: string; metadata?: Record<string, unknown>; data?: Record<string, unknown>; comment?: Comment }
 export interface Issue {
-  id: EntityId; number: number; title: string; body?: string; status: IssueStatus; state?: IssueStatus; author: User;
+  /** Older clients may include a display number. Issue links use the global id. */
+  number?: number;
+  id: EntityId; project?: Project | null; title: string; body?: string; status: IssueStatus; state?: IssueStatus; author: User;
   assignees: User[]; productOwners: User[]; developerOwners: User[]; labels: Label[]; milestone?: Milestone | null; commentsCount?: number; isProductIssue?: boolean;
   createdAt: string; updatedAt: string; subscribed?: boolean;
 }
-export interface Notification { id: EntityId; type: string; title?: string; message: string; readAt?: string | null; createdAt: string; issue?: Pick<Issue, 'id' | 'title'> & { number?: number | null; project?: { slug: string } | null } }
+export interface Notification { id: EntityId; type: string; title?: string; message: string; readAt?: string | null; createdAt: string; issue?: Pick<Issue, 'id' | 'title'> & { project?: { slug: string } | null } }
 export interface PlatformSettings { platformName: string; name?: string; description?: string; logoUrl?: string; logoText?: string; defaultPageSize: number; allowUserCreateIssue: boolean }
 export interface PageResult<T> { items: T[]; pagination: { page: number; pageSize: number; total: number; totalPages: number }; page?: number; pageSize?: number; total?: number; totalPages?: number; unread?: number }
 export interface DashboardStats { totalUsers: number; activeUsers: number; openIssues: number; closedIssues: number; issuesLast7Days: number; commentsLast7Days: number; recentActivity: TimelineEvent[] }

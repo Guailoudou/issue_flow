@@ -44,7 +44,7 @@ export function IssueItem({
         tabIndex={isSelected ? 0 : -1}
         onClick={onClick}
         className="flex items-start justify-between gap-2 text-left w-full rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
-        aria-label={`查看 #${issue.project?.number ?? issue.id} ${issue.title}`}
+        aria-label={`查看 #${issue.id} ${issue.title}`}
       >
         <div className="flex items-start gap-2 min-w-0 flex-1">
           <span
@@ -59,7 +59,7 @@ export function IssueItem({
           </span>
 
           <span className="shrink-0 text-[11px] font-mono font-semibold text-slate-400">
-            {issue.project ? `${issue.project.name} #${issue.project.number}` : `#${issue.id}`}
+            {issue.project ? `${issue.project.name} #${issue.id}` : `#${issue.id}`}
           </span>
 
           <h3
@@ -151,8 +151,8 @@ export function IssueItem({
               isOffline
                 ? '离线只读，暂不可修改状态'
                 : isOpen
-                  ? `完成 #${issue.project?.number ?? issue.id}`
-                  : `重新打开 #${issue.project?.number ?? issue.id}`
+                  ? `完成 #${issue.id}`
+                  : `重新打开 #${issue.id}`
             }
             className="h-6 px-1.5 text-[11px] opacity-80 hover:opacity-100 hover:bg-slate-200/70 disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
           >

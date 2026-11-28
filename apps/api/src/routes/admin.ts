@@ -1,7 +1,8 @@
-import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { FastifyInstance } from "fastify";
 import type { PrismaClient } from "@prisma/client";
 import bcrypt from "bcryptjs";
 import { adminPlatformSettingSchema, commitActionSchema, createUserSchema, labelSchema, milestoneSchema, resetPasswordSchema, updateUserRolesSchema, updateUserSchema } from "@issueflow/shared";
+import { adminProjectScope, visibleIssues } from "../projectAccess";
 import { requirePasswordLogin } from "../auth";
 import { ApiError } from "../errors";
 import { parseId, publicUser } from "../utils";
@@ -92,53 +93,71 @@ export async function adminRoutes(app: FastifyInstance, prisma: PrismaClient, ai
     return { ok: true };
   });
 
-  app.get("/labels", { preHandler: app.authenticate }, async () => ({ items: (await prisma.label.findMany({ where: { projectId: null }, orderBy: { name: "asc" }, include: { _count: { select: { issues: true } } } })).map(({ _count, ...label }) => ({ ...label, issueCount: _count.issues })) }));
-  app.post("/admin/labels", { preHandler: app.requireAdmin }, async (request, reply) => { reply.status(201); return prisma.label.create({ data: labelSchema.parse(request.body) }); });
-  app.put("/admin/labels/:id", { preHandler: app.requireAdmin }, async (request) => prisma.label.update({ where: { projectId: null, id: parseId((request.params as { id: string }).id) }, data: labelSchema.parse(request.body) }));
-  app.delete("/admin/labels/:id", { preHandler: app.requireAdmin }, async (request) => { await prisma.label.delete({ where: { projectId: null, id: parseId((request.params as { id: string }).id) } }); return { ok: true }; });
+  async function labels(projectId: number | null) {
+    const items = await prisma.label.findMany({ where: { projectId }, orderBy: { name: "asc" }, include: { _count: { select: { issues: true } } } });
+    return { items: items.map(({ _count, ...label }) => ({ ...label, issueCount: _count.issues })) };
+  }
+  app.get("/labels", { preHandler: app.authenticate }, async () => labels(null));
+  app.get("/admin/labels", async (request, reply) => labels((await adminProjectScope(app, prisma, request, reply))?.id ?? null));
+  app.post("/admin/labels", async (request, reply) => {
+    const projectId = (await adminProjectScope(app, prisma, request, reply))?.id ?? null;
+    const label = await prisma.label.create({ data: { ...labelSchema.parse(request.body), projectId } });
+    return reply.code(201).send(label);
+  });
+  app.put("/admin/labels/:id", async (request, reply) => {
+    const projectId = (await adminProjectScope(app, prisma, request, reply))?.id ?? null;
+    return prisma.label.update({ where: { projectId, id: parseId((request.params as { id: string }).id) }, data: labelSchema.parse(request.body) });
+  });
+  app.delete("/admin/labels/:id", async (request, reply) => {
+    const projectId = (await adminProjectScope(app, prisma, request, reply))?.id ?? null;
+    await prisma.label.delete({ where: { projectId, id: parseId((request.params as { id: string }).id) } });
+    return { ok: true };
+  });
 
   await commitActionRoutes(app, prisma);
 
-  app.get("/milestones", { preHandler: app.authenticate }, async () => ({ items: await prisma.milestone.findMany({ where: { projectId: null }, orderBy: { createdAt: "desc" }, include: { _count: { select: { issues: true } } } }) }));
-  app.post("/admin/milestones", { preHandler: app.requireAdmin }, async (request, reply) => {
-    const input = milestoneSchema.parse(request.body); reply.status(201);
-    return prisma.milestone.create({ data: { ...input, dueDate: input.dueDate ? new Date(input.dueDate) : null } });
-  });
-  app.put("/admin/milestones/:id", { preHandler: app.requireAdmin }, async (request) => {
+  async function milestones(projectId: number | null) {
+    return { items: await prisma.milestone.findMany({ where: { projectId }, orderBy: { createdAt: "desc" }, include: { _count: { select: { issues: true } } } }) };
+  }
+  app.get("/milestones", { preHandler: app.authenticate }, async () => milestones(null));
+  app.get("/admin/milestones", async (request, reply) => milestones((await adminProjectScope(app, prisma, request, reply))?.id ?? null));
+  app.post("/admin/milestones", async (request, reply) => {
+    const projectId = (await adminProjectScope(app, prisma, request, reply))?.id ?? null;
     const input = milestoneSchema.parse(request.body);
-    return prisma.milestone.update({ where: { projectId: null, id: parseId((request.params as { id: string }).id) }, data: { ...input, dueDate: input.dueDate ? new Date(input.dueDate) : null } });
+    const milestone = await prisma.milestone.create({ data: { projectId, ...input, dueDate: input.dueDate ? new Date(input.dueDate) : null } });
+    return reply.code(201).send(milestone);
   });
-  app.delete("/admin/milestones/:id", { preHandler: app.requireAdmin }, async (request) => { await prisma.milestone.delete({ where: { projectId: null, id: parseId((request.params as { id: string }).id) } }); return { ok: true }; });
+  app.put("/admin/milestones/:id", async (request, reply) => {
+    const projectId = (await adminProjectScope(app, prisma, request, reply))?.id ?? null;
+    const input = milestoneSchema.parse(request.body);
+    return prisma.milestone.update({ where: { projectId, id: parseId((request.params as { id: string }).id) }, data: { ...input, dueDate: input.dueDate ? new Date(input.dueDate) : null } });
+  });
+  app.delete("/admin/milestones/:id", async (request, reply) => {
+    const projectId = (await adminProjectScope(app, prisma, request, reply))?.id ?? null;
+    await prisma.milestone.delete({ where: { projectId, id: parseId((request.params as { id: string }).id) } });
+    return { ok: true };
+  });
 
-  app.get("/admin/stats", { preHandler: app.requireAdmin }, async () => {
+  app.get("/admin/stats", { preHandler: app.requireAdmin }, async (request) => {
+    const visible = visibleIssues(request.currentUser.id);
     const since = new Date(Date.now() - 7 * 86400000);
     const [users, activeUsers, openIssues, closedIssues, recentIssues, recentComments, activity] = await Promise.all([
-      prisma.user.count(), prisma.user.count({ where: { active: true } }), prisma.issue.count({ where: { projectId: null, state: "OPEN" } }),
-      prisma.issue.count({ where: { projectId: null, state: "CLOSED" } }), prisma.issue.count({ where: { projectId: null, createdAt: { gte: since } } }),
-      prisma.comment.count({ where: { issue: { projectId: null }, createdAt: { gte: since } } }), prisma.timelineEvent.findMany({ where: { issue: { projectId: null } }, take: 10, orderBy: { createdAt: "desc" }, include: { actor: true, issue: { select: { id: true, title: true } } } }),
+      prisma.user.count(), prisma.user.count({ where: { active: true } }), prisma.issue.count({ where: { ...visible, state: "OPEN" } }),
+      prisma.issue.count({ where: { ...visible, state: "CLOSED" } }), prisma.issue.count({ where: { ...visible, createdAt: { gte: since } } }),
+      prisma.comment.count({ where: { issue: visible, createdAt: { gte: since } } }), prisma.timelineEvent.findMany({ where: { issue: visible }, take: 10, orderBy: { createdAt: "desc" }, include: { actor: true, issue: { select: { id: true, title: true } } } }),
     ]);
     return { users, activeUsers, openIssues, closedIssues, recentIssues, recentComments, activity: activity.map((event) => ({ ...event, actor: publicUser(event.actor), data: JSON.parse(event.data) })) };
   });
 }
 
 
-export async function commitActionRoutes(
-  app: FastifyInstance,
-  prisma: PrismaClient,
-  projectScope?: (request: FastifyRequest, reply: FastifyReply) => Promise<number>,
-) {
-  const endpoint = projectScope ? "/projects/:slug/settings/commit-actions" : "/admin/commit-actions";
-  async function scope(request: FastifyRequest, reply: FastifyReply) {
-    if (projectScope) return projectScope(request, reply);
-    await app.requireAdmin(request, reply);
-    return null;
-  }
-
+async function commitActionRoutes(app: FastifyInstance, prisma: PrismaClient) {
+  const endpoint = "/admin/commit-actions";
   app.get(endpoint, async (request, reply) => ({
-    items: await prisma.commitAction.findMany({ where: { projectId: await scope(request, reply) }, orderBy: [{ isSystem: "desc" }, { createdAt: "asc" }], include: { labels: { include: { label: true } } } }),
+    items: await prisma.commitAction.findMany({ where: { projectId: (await adminProjectScope(app, prisma, request, reply))?.id ?? null }, orderBy: [{ isSystem: "desc" }, { createdAt: "asc" }], include: { labels: { include: { label: true } } } }),
   }));
   app.post(endpoint, async (request, reply) => {
-    const projectId = await scope(request, reply);
+    const projectId = (await adminProjectScope(app, prisma, request, reply))?.id ?? null;
     const input = commitActionSchema.parse(request.body);
     const labelIds = [...new Set(input.labelIds)];
     if (await prisma.label.count({ where: { projectId, id: { in: labelIds } } }) !== labelIds.length) throw new ApiError(400, "INVALID_LABEL", "One or more labels do not exist");
@@ -146,7 +165,7 @@ export async function commitActionRoutes(
     return prisma.commitAction.create({ data: { projectId, name: input.name, keyword: input.keyword, state: input.state, labels: { create: labelIds.map((labelId) => ({ labelId })) } }, include: { labels: { include: { label: true } } } });
   });
   app.put(`${endpoint}/:id`, async (request, reply) => {
-    const projectId = await scope(request, reply);
+    const projectId = (await adminProjectScope(app, prisma, request, reply))?.id ?? null;
     const id = parseId((request.params as { id: string }).id);
     const input = commitActionSchema.parse(request.body);
     const labelIds = [...new Set(input.labelIds)];
@@ -159,7 +178,7 @@ export async function commitActionRoutes(
     });
   });
   app.delete(`${endpoint}/:id`, async (request, reply) => {
-    const projectId = await scope(request, reply);
+    const projectId = (await adminProjectScope(app, prisma, request, reply))?.id ?? null;
     const id = parseId((request.params as { id: string }).id);
     const action = await prisma.commitAction.findUnique({ where: { id, projectId } });
     if (!action) throw new ApiError(404, "COMMIT_ACTION_NOT_FOUND", "Commit action not found");

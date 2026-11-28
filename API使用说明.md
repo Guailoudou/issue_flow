@@ -135,6 +135,7 @@ curl -sS "$ISSUEFLOW_API_BASE/issues?page=1&pageSize=20&sort=updatedAt&order=des
 
 | 参数 | 说明 |
 | --- | --- |
+| `project` | 按项目标识筛选，例如 `alpha`。省略时返回当前请求可见的 Issue。 |
 | `state` | `OPEN` 或 `CLOSED`；省略表示全部状态。 |
 | `q` | 搜索标题和正文。 |
 | `authorId` | 按创建人筛选。 |
@@ -145,6 +146,8 @@ curl -sS "$ISSUEFLOW_API_BASE/issues?page=1&pageSize=20&sort=updatedAt&order=des
 | `sort` | `createdAt` 或 `updatedAt`。 |
 | `order` | `asc` 或 `desc`。 |
 | `page` / `pageSize` | 页码从 1 开始；每页最多 100 条。 |
+
+可见性设置也适用于详情和附件。详情地址中的数字是全局 Issue ID。
 
 获取单个 Issue：
 
@@ -160,6 +163,7 @@ curl -sS -X POST "$ISSUEFLOW_API_BASE/issues" \
   -H "Authorization: Bearer $ISSUEFLOW_API_TOKEN" \
   -H 'Content-Type: application/json' \
   --data '{
+    "project": "alpha",
     "title": "修复登录问题",
     "body": "复现步骤与期望结果",
     "assigneeIds": [],
@@ -168,7 +172,7 @@ curl -sS -X POST "$ISSUEFLOW_API_BASE/issues" \
   }'
 ```
 
-普通用户是否可创建 Issue 由管理员的平台设置决定。
+存在项目时，创建请求需提供 `project`，提交权限由该项目决定。尚未创建项目的旧部署可省略该字段，沿用平台的提交设置。
 
 ### 更新内容或状态
 
@@ -233,7 +237,7 @@ curl -fL "$ISSUEFLOW_API_BASE/attachments/18/content" \
 
 管理员可通过 `PATCH /api/admin/users/{id}` 并发送 `{"username":"new_username"}` 修改其他用户的用户名。用户名必须为 3–40 位，只能包含字母、数字、下划线和连字符；不能通过该接口修改当前管理员自己的用户名。
 
-Issue 表格导出使用 `GET /api/issues/export.xlsx`，必须同时传入 ISO 8601 格式的 `closedFrom` 与 `closedTo`。开放 Issue 不受此时间范围限制，已关闭 Issue 按关闭时间筛选。下载二进制响应时可使用 `curl -OJ` 或 `-o 文件名.xlsx`。
+Issue 表格导出使用 `GET /api/issues/export.xlsx`，必须同时传入 ISO 8601 格式的 `closedFrom` 与 `closedTo`。开放 Issue 不受此时间范围限制，已关闭 Issue 按关闭时间筛选。可通过 `project` 筛选项目，导出遵循列表的可见性规则。下载二进制响应时可使用 `curl -OJ` 或 `-o 文件名.xlsx`。
 
 ## 5. macOS 桌面端接口与实时事件
 

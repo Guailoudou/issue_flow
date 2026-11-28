@@ -11,7 +11,7 @@ import { Select } from '../../components/atoms/Select';
 import { Spinner } from '../../components/atoms/Spinner';
 import { ErrorPanel } from '../../components/molecules/ErrorPanel';
 import { PageHeader } from '../../components/molecules/PageHeader';
-import { api, jsonBody } from '../../lib/api';
+import { api, jsonBody, queryString } from '../../lib/api';
 import { formatDate } from '../../lib/format';
 import type { YunxiaoEdition, YunxiaoIntegrationResponse } from '../../lib/types';
 
@@ -43,11 +43,12 @@ function CredentialState({ configured, label }: { configured: boolean; label: st
   return <Badge className={configured ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : 'border-amber-200 bg-amber-50 text-amber-800'}>{label}：{configured ? '已配置' : '未配置'}</Badge>;
 }
 
-export function AdminYunxiaoPage({ endpoint = '/admin/integrations/yunxiao' }: { endpoint?: string } = {}) {
+export function AdminYunxiaoPage({ project }: { project?: string } = {}) {
+  const endpoint = (suffix = '') => `/admin/integrations/yunxiao${suffix}${queryString({ project })}`;
   const [form, setForm] = useState<YunxiaoForm>(emptyForm);
   const query = useQuery({
-    queryKey: ['admin-yunxiao', endpoint],
-    queryFn: () => api<YunxiaoIntegrationResponse>(endpoint),
+    queryKey: ['admin-yunxiao', project],
+    queryFn: () => api<YunxiaoIntegrationResponse>(endpoint()),
   });
 
   useEffect(() => {
@@ -70,7 +71,7 @@ export function AdminYunxiaoPage({ endpoint = '/admin/integrations/yunxiao' }: {
     mutationFn: () => {
       const token = form.token.trim();
       const webhookSecret = form.webhookSecret.trim();
-      return api<YunxiaoIntegrationResponse>(endpoint, {
+      return api<YunxiaoIntegrationResponse>(endpoint(), {
         method: 'PUT',
         ...jsonBody({
           enabled: form.enabled,
@@ -91,11 +92,11 @@ export function AdminYunxiaoPage({ endpoint = '/admin/integrations/yunxiao' }: {
     },
   });
   const testConnection = useMutation({
-    mutationFn: () => api<{ ok: boolean; message: string }>(`${endpoint}/test`, { method: 'POST' }),
+    mutationFn: () => api<{ ok: boolean; message: string }>(endpoint('/test'), { method: 'POST' }),
     onSuccess: () => void query.refetch(),
   });
   const createWebhook = useMutation({
-    mutationFn: () => api<{ ok: boolean; message: string; webhookId?: string }>(`${endpoint}/create-webhook`, { method: 'POST' }),
+    mutationFn: () => api<{ ok: boolean; message: string; webhookId?: string }>(endpoint('/create-webhook'), { method: 'POST' }),
   });
 
   if (query.isPending) return <Spinner label="正在加载云效配置" />;

@@ -1,20 +1,17 @@
-import type { Notification, Prisma, PrismaClient, User, UserRole } from "@prisma/client";
+import type { Notification, Prisma, PrismaClient } from "@prisma/client";
+import { isAdmin, type UserWithRoles } from "./auth";
 import { ApiError } from "./errors";
+import { selectProjectAccess, visibleIssues } from "./projectAccess";
+export { visibleIssues } from "./projectAccess";
+export { hasRole, isAdmin } from "./auth";
 import type { RealtimeHub } from "./realtime/hub";
 
-type UserWithRoles = User & { businessRoles?: UserRole[] };
 export const publicUser = ({ passwordHash: _, businessRoles = [], ...user }: UserWithRoles) => ({ ...user, roles: businessRoles.map(({ role }) => role) });
-export const hasRole = (user: UserWithRoles, role: string) => user.businessRoles?.some((item) => item.role === role) ?? false;
-export const isAdmin = (user: UserWithRoles) => user.role === "ADMIN" || hasRole(user, "MANAGEMENT");
 export const parseId = (value: unknown) => {
   const id = Number(value);
   if (!Number.isInteger(id) || id <= 0) throw new ApiError(400, "VALIDATION_ERROR", "Invalid numeric identifier");
   return id;
 };
-
-export const visibleIssues = (userId: number): Prisma.IssueWhereInput => ({
-  OR: [{ projectId: null }, { project: { membersOnly: false } }, { project: { members: { some: { userId } } } }],
-});
 
 export const visibleNotifications = (userId: number): Prisma.NotificationWhereInput => ({
   userId, OR: [{ issueId: null }, { issue: visibleIssues(userId) }],
@@ -26,12 +23,28 @@ export async function visibleIssueRecipients(prisma: Pick<Prisma.TransactionClie
   return (await prisma.projectMember.findMany({ where: { projectId: issue.project.id, userId: { in: ids } }, select: { userId: true } })).map(({ userId }) => userId);
 }
 
-export async function issueAccess(prisma: PrismaClient, issueId: number, user: UserWithRoles, mode: "edit" | "manage") {
-  const issue = await prisma.issue.findUnique({ where: { id: issueId, projectId: null }, include: { assignees: true } });
-  if (!issue) throw new ApiError(404, "ISSUE_NOT_FOUND", "Issue not found");
+export function issuePermissions(
+  issue: { authorId: number; assignees: { userId: number }[]; project: { members: { role: string }[] } | null },
+  user: UserWithRoles | undefined,
+) {
+  if (!user) return { canEdit: false, canTransition: false, canManageRelations: false };
   const assigned = issue.assignees.some((item) => item.userId === user.id);
-  const allowed = isAdmin(user) || issue.authorId === user.id || (mode === "manage" && assigned);
-  if (!allowed) throw new ApiError(403, "FORBIDDEN", "You do not have permission to modify this issue");
+  const role = issue.project?.members[0]?.role;
+  const author = issue.authorId === user.id;
+  const canEdit = issue.project ? role === "ADMIN" || (role !== "VIEWER" && author) : isAdmin(user) || author;
+  const canTransition = canEdit || (role !== "VIEWER" && assigned);
+  return { canEdit, canTransition, canManageRelations: issue.project ? canEdit : canTransition };
+}
+
+export async function issueAccess(prisma: PrismaClient, issueId: number, user: UserWithRoles, mode: "edit" | "manage" | "transition") {
+  const issue = await prisma.issue.findUnique({
+    where: { id: issueId, ...visibleIssues(user.id) }, include: { assignees: true, project: { select: selectProjectAccess(user.id) } },
+  });
+  if (!issue) throw new ApiError(404, "ISSUE_NOT_FOUND", "Issue not found");
+  const { canEdit, canTransition, canManageRelations } = issuePermissions(issue, user);
+  if (!(mode === "edit" ? canEdit : mode === "transition" ? canTransition : canManageRelations)) {
+    throw new ApiError(403, "FORBIDDEN", "You do not have permission to modify this issue");
+  }
   return issue;
 }
 

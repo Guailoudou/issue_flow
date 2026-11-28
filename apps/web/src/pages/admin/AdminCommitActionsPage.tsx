@@ -12,26 +12,27 @@ import { Select } from '../../components/atoms/Select';
 import { Spinner } from '../../components/atoms/Spinner';
 import { ErrorPanel } from '../../components/molecules/ErrorPanel';
 import { PageHeader } from '../../components/molecules/PageHeader';
-import { api, jsonBody } from '../../lib/api';
+import { api, jsonBody, queryString } from '../../lib/api';
 import type { IssueStatus, Label } from '../../lib/types';
 
 type CommitAction = { id: number; name: string; keyword: string; state: IssueStatus | null; isSystem: boolean; labels: Array<{ label: Label }> };
 type Form = { name: string; keyword: string; state: '' | IssueStatus; labelIds: number[] };
 const empty: Form = { name: '', keyword: '', state: '', labelIds: [] };
 
-export function AdminCommitActionsPage({ projectEndpoint }: { projectEndpoint?: string } = {}) {
-  const endpoint = projectEndpoint ? `${projectEndpoint}/settings/commit-actions` : '/admin/commit-actions';
+export function AdminCommitActionsPage({ project }: { project?: string } = {}) {
+  const endpoint = (suffix = '') => `/admin/commit-actions${suffix}${queryString({ project })}`;
   const client = useQueryClient();
   const [editing, setEditing] = useState<CommitAction | null | undefined>(undefined);
   const [form, setForm] = useState(empty);
-  const actions = useQuery({ queryKey: ['commit-actions', endpoint], queryFn: async () => (await api<{ items: CommitAction[] }>(endpoint)).items });
-  const labels = useQuery({ queryKey: ['commit-action-labels', endpoint], queryFn: async () => projectEndpoint ? (await api<{ labels: Label[] }>(`${projectEndpoint}/catalog`)).labels : (await api<{ items: Label[] }>('/labels')).items });
-  const refresh = () => void client.invalidateQueries({ queryKey: ['commit-actions', endpoint] });
+  const actions = useQuery({ queryKey: ['commit-actions', project], queryFn: async () => (await api<{ items: CommitAction[] }>(endpoint())).items });
+  const labels = useQuery({ queryKey: ['commit-action-labels', project],
+    queryFn: async () => (await api<{ items: Label[] }>(`/admin/labels${queryString({ project })}`)).items });
+  const refresh = () => void client.invalidateQueries({ queryKey: ['commit-actions', project] });
   const save = useMutation({
-    mutationFn: () => api(editing ? `${endpoint}/${editing.id}` : endpoint, { method: editing ? 'PUT' : 'POST', ...jsonBody({ ...form, keyword: form.keyword.toLowerCase(), state: form.state || null }) }),
+    mutationFn: () => api(endpoint(editing ? `/${editing.id}` : ''), { method: editing ? 'PUT' : 'POST', ...jsonBody({ ...form, keyword: form.keyword.toLowerCase(), state: form.state || null }) }),
     onSuccess: () => { refresh(); setEditing(undefined); },
   });
-  const remove = useMutation({ mutationFn: (id: number) => api(`${endpoint}/${id}`, { method: 'DELETE' }), onSuccess: refresh });
+  const remove = useMutation({ mutationFn: (id: number) => api(endpoint(`/${id}`), { method: 'DELETE' }), onSuccess: refresh });
   const open = (action: CommitAction | null) => {
     setEditing(action);
     setForm(action ? { name: action.name, keyword: action.keyword, state: action.state ?? '', labelIds: action.labels.map(({ label }) => label.id) } : empty);

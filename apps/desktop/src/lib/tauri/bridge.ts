@@ -2,7 +2,6 @@ import type {
   AppConfig,
   AuthStatusResponse,
   DesktopOverviewData,
-  DesktopIssueItem,
   DesktopPreferenceData,
   IssueStateUpdateResult,
   PublicPairingCreateResponse,
@@ -293,7 +292,6 @@ export const tauriBridge = {
     issueId: number,
     state: 'OPEN' | 'CLOSED',
     updatedAt: string,
-    project?: DesktopIssueItem['project'],
   ): Promise<IssueStateUpdateResult> {
     if (!isTauriEnv) {
       return {
@@ -307,18 +305,17 @@ export const tauriBridge = {
       issueId,
       state,
       updatedAt,
-      ...(project ? { project } : {}),
     });
   },
 
-  async setIssueSubscription(issueId: number, subscribed: boolean, project?: DesktopIssueItem['project']): Promise<void> {
+  async setIssueSubscription(issueId: number, subscribed: boolean): Promise<void> {
     if (!isTauriEnv) return;
-    return await invokeTauri<void>('set_issue_subscription', { issueId, subscribed, ...(project ? { project } : {}) });
+    return await invokeTauri<void>('set_issue_subscription', { issueId, subscribed });
   },
 
-  async setIssueMute(issueId: number, muted: boolean, project?: DesktopIssueItem['project']): Promise<void> {
+  async setIssueMute(issueId: number, muted: boolean): Promise<void> {
     if (!isTauriEnv) return;
-    return await invokeTauri<void>('set_issue_mute', { issueId, muted, ...(project ? { project } : {}) });
+    return await invokeTauri<void>('set_issue_mute', { issueId, muted });
   },
 
   async markIssueNotificationsRead(issueId: number): Promise<void> {
@@ -402,14 +399,14 @@ export const tauriBridge = {
     return await invokeTauri<void>('set_focused_issue', { issueId });
   },
 
-  async openMainSite(issueId?: number, project?: DesktopIssueItem['project']): Promise<void> {
+  async openMainSite(issueId?: number): Promise<void> {
     if (!isTauriEnv) {
-      const path = project ? `/p/${encodeURIComponent(project.slug)}/issues/${project.number}` : issueId ? `/issues/${issueId}` : '/projects';
+      const path = issueId ? `/issues/${issueId}` : '/issues';
       const url = `http://localhost:5173${path}`;
       window.open(url, '_blank');
       return;
     }
-    return await invokeTauri<void>('open_main_site', { issueId: issueId ?? null, ...(project ? { project } : {}) });
+    return await invokeTauri<void>('open_main_site', { issueId: issueId ?? null });
   },
 
   async listenRealtimeEvent(

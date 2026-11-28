@@ -14,13 +14,14 @@ import { ErrorPanel } from '../molecules/ErrorPanel';
 
 const formatSize = (size: number) => size >= 1024 * 1024 ? `${(size / 1024 / 1024).toFixed(1)} MiB` : `${Math.ceil(size / 1024)} KiB`;
 
-export function IssueAttachments({ issueId, issueEndpoint = `/issues/${issueId}`, attachmentEndpoint = "/attachments", viewerId, canUpload = false }: { issueId: number; issueEndpoint?: string; attachmentEndpoint?: string; viewerId?: number; canUpload?: boolean }) {
+export function IssueAttachments({ issueId, viewerId, canUpload = false }: { issueId: number; viewerId?: number; canUpload?: boolean }) {
+  const issueEndpoint = `/issues/${issueId}`;
   const client = useQueryClient();
   const [expanded, setExpanded] = useState(false);
   const [selected, setSelected] = useState<IssueAttachment | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const query = useQuery({ queryKey: ['issue-attachments', issueId, issueEndpoint, viewerId], queryFn: () => api<{ attachments: IssueAttachment[] }>(`${issueEndpoint}/attachments`) });
-  const remove = useMutation({ mutationFn: (id: number) => api<void>(`${attachmentEndpoint}/${id}`, { method: 'DELETE' }), onSuccess: () => { setFeedback(null); void client.invalidateQueries({ queryKey: ['issue-attachments', issueId, issueEndpoint, viewerId] }); void client.invalidateQueries({ queryKey: ['issue'] }); }, onError: (error: Error) => setFeedback(error.message) });
+  const remove = useMutation({ mutationFn: (id: number) => api<void>(`/attachments/${id}`, { method: 'DELETE' }), onSuccess: () => { setFeedback(null); void client.invalidateQueries({ queryKey: ['issue-attachments', issueId, issueEndpoint, viewerId] }); void client.invalidateQueries({ queryKey: ['issue'] }); }, onError: (error: Error) => setFeedback(error.message) });
   const upload = useMutation({
     mutationFn: (body: FormData) => api<IssueAttachment>(`${issueEndpoint}/attachments`, { method: 'POST', body }),
     onSuccess: () => {

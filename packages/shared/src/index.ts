@@ -89,7 +89,10 @@ const relationsSchema = z.object({
   labelIds: z.array(idSchema).max(30).optional(),
   milestoneId: idSchema.nullable().optional(),
 });
+export const projectSlugSchema = z.string().min(1).max(50).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
+
 export const createIssueSchema = z.object({
+  project: projectSlugSchema.optional(),
   title: z.string().trim().min(1).max(200),
   body: z.string().max(100_000).default(""),
 }).merge(relationsSchema);
@@ -100,6 +103,7 @@ export const updateIssueSchema = z.object({
   updatedAt: z.string().datetime(),
 }).merge(relationsSchema);
 export const issueQuerySchema = z.object({
+  project: projectSlugSchema.optional(),
   state: z.enum(ISSUE_STATES).optional(),
   authorId: idSchema.optional(),
   assigneeId: idSchema.optional(),
@@ -257,7 +261,7 @@ export const desktopLabelSummarySchema = z.object({
 });
 export const desktopIssueSummarySchema = z.object({
   id: idSchema,
-  project: z.object({ slug: z.string().min(1), name: z.string().min(1), number: idSchema }).optional(),
+  project: z.object({ slug: z.string().min(1), name: z.string().min(1) }).optional(),
   canEdit: z.boolean().optional(),
   title: z.string().min(1).max(200),
   state: z.enum(ISSUE_STATES),

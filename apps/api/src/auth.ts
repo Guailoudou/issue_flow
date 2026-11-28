@@ -1,8 +1,10 @@
 import crypto from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import type { PrismaClient } from "@prisma/client";
+import type { PrismaClient, User, UserRole } from "@prisma/client";
 import { ApiError } from "./errors";
-import { isAdmin } from "./utils";
+export type UserWithRoles = User & { businessRoles?: UserRole[] };
+export const hasRole = (user: UserWithRoles, role: string) => user.businessRoles?.some((item) => item.role === role) ?? false;
+export const isAdmin = (user: UserWithRoles) => user.role === "ADMIN" || hasRole(user, "MANAGEMENT");
 
 export const COOKIE_NAME = "issueflow_session";
 export const API_TOKEN_PREFIX = "ift_";
@@ -45,7 +47,8 @@ export async function deleteSession(prisma: PrismaClient, token?: string) {
 }
 
 export async function optionalAuthentication(app: FastifyInstance, request: FastifyRequest, reply: FastifyReply) {
-  if (request.headers.authorization === undefined && !request.cookies[COOKIE_NAME]) return;
+  if (request.headers.authorization !== undefined) return app.authenticate(request, reply);
+  if (!request.cookies[COOKIE_NAME]) return;
   try {
     await app.authenticate(request, reply);
   } catch (error) {

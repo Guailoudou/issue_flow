@@ -102,8 +102,8 @@ export async function desktopRoutes(app: FastifyInstance, prisma: PrismaClient) 
       if (issue.subscriptions.length) relationReasons.push("FOLLOWING");
       return {
         id: issue.id,
-        ...(issue.project && issue.number ? {
-          project: { slug: issue.project.slug, name: issue.project.name, number: issue.number },
+        ...(issue.project ? {
+          project: { slug: issue.project.slug, name: issue.project.name },
           canEdit: issue.project.members[0]?.role === "ADMIN" || (issue.project.members[0]?.role !== "VIEWER" && (issue.authorId === userId || issue.assignees.some((item) => item.userId === userId))),
         } : {}),
         title: issue.title,
@@ -194,7 +194,7 @@ export async function desktopRoutes(app: FastifyInstance, prisma: PrismaClient) 
 
   app.put("/issues/:id/notification-mute", { preHandler: app.authenticate }, async (request) => {
     const issueId = parseId((request.params as { id: string }).id);
-    const issue = await prisma.issue.findUnique({ where: { id: issueId, projectId: null }, select: { id: true, updatedAt: true } });
+    const issue = await prisma.issue.findUnique({ where: { id: issueId, ...visibleIssues(request.currentUser.id) }, select: { id: true, updatedAt: true } });
     if (!issue) throw new ApiError(404, "ISSUE_NOT_FOUND", "Issue not found");
     const mute = await prisma.issueNotificationMute.upsert({
       where: { userId_issueId: { userId: request.currentUser.id, issueId } },
@@ -207,7 +207,7 @@ export async function desktopRoutes(app: FastifyInstance, prisma: PrismaClient) 
 
   app.delete("/issues/:id/notification-mute", { preHandler: app.authenticate }, async (request) => {
     const issueId = parseId((request.params as { id: string }).id);
-    const issue = await prisma.issue.findUnique({ where: { id: issueId, projectId: null }, select: { id: true, updatedAt: true } });
+    const issue = await prisma.issue.findUnique({ where: { id: issueId, ...visibleIssues(request.currentUser.id) }, select: { id: true, updatedAt: true } });
     if (!issue) throw new ApiError(404, "ISSUE_NOT_FOUND", "Issue not found");
     await prisma.issueNotificationMute.deleteMany({ where: { userId: request.currentUser.id, issueId } });
     app.realtime.publish([request.currentUser.id], { type: "notification-mute.changed", issueId, muted: false });

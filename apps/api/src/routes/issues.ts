@@ -1,33 +1,45 @@
 import type { FastifyInstance } from "fastify";
-import type { Prisma, PrismaClient, User } from "@prisma/client";
-import { createIssueSchema, issueQuerySchema, subscriptionSchema, updateIssueSchema } from "@issueflow/shared";
+import type { Prisma, PrismaClient } from "@prisma/client";
+import { createIssueSchema, issueQuerySchema, projectSlugSchema, subscriptionSchema, updateIssueSchema } from "@issueflow/shared";
+import { z } from "zod";
+import { issueFilters } from "../issueFilters";
+import { projectForFilter, projectSelect, projectView, requireIssueRead, requireProjectSubmission, selectProjectAccess, visibleIssues, visibleProjects } from "../projectAccess";
 import { ApiError } from "../errors";
-import { hasRole, isAdmin, issueAccess, issueRelatedUserIds, issueRelationDiff, notifyIssue, parseId, publishNotifications, timelineData } from "../utils";
+import { hasRole, isAdmin, issueAccess, issuePermissions, issueRelatedUserIds, issueRelationDiff, notifyIssue, parseId, publishNotifications, timelineData } from "../utils";
 import { assignAiLabels, type AiOptions } from "../ai/labeler";
 
-const userSelect = { id: true, username: true, displayName: true, email: true, role: true, active: true, createdAt: true, updatedAt: true, businessRoles: { select: { role: true } } } as const;
+const userSelect = { id: true, displayName: true } as const;
 const issueInclude = {
-  author: { select: userSelect }, milestone: true,
+  author: { select: userSelect }, milestone: true, project: { select: projectSelect },
   assignees: { include: { user: { select: userSelect } } },
   labels: { include: { label: true } },
   _count: { select: { comments: { where: { deletedAt: null } } } },
 } as const;
 
-async function validateRelations(prisma: PrismaClient, productOwnerIds?: number[], developerOwnerIds?: number[], labelIds?: number[], milestoneId?: number | null) {
-  for (const [ids, role, label] of [[productOwnerIds, "PRODUCT", "product"], [developerOwnerIds, "DEVELOPMENT", "developer"]] as const) if (ids) {
+async function validateRelations(
+  tx: Prisma.TransactionClient, projectId: number | null, actorIsMember: boolean,
+  productOwnerIds?: number[], developerOwnerIds?: number[], labelIds?: number[], milestoneId?: number | null,
+) {
+  for (const [ids, role] of [[productOwnerIds, "PRODUCT"], [developerOwnerIds, "DEVELOPMENT"]] as const) {
+    if (!ids?.length) continue;
+    if (projectId !== null && !actorIsMember) throw new ApiError(403, "FORBIDDEN", "只有项目成员可以分派负责人");
     const uniqueIds = [...new Set(ids)];
-    const count = await prisma.user.count({ where: { id: { in: uniqueIds }, active: true, businessRoles: { some: { role } } } });
-    if (count !== uniqueIds.length) throw new ApiError(400, "INVALID_ASSIGNEE", `Every ${label} owner must be active and have the required role`);
+    const count = await tx.user.count({
+      where: { id: { in: uniqueIds }, active: true, businessRoles: { some: { role } },
+        ...(projectId !== null ? { projectMemberships: { some: { projectId, role: { not: "VIEWER" } } } } : {}) },
+    });
+    if (count !== uniqueIds.length) throw new ApiError(400, "INVALID_ASSIGNEE", "负责人必须属于当前范围，并具有相应业务角色");
   }
-  if (labelIds) {
-    const count = await prisma.label.count({ where: { projectId: null, id: { in: [...new Set(labelIds)] } } });
-    if (count !== new Set(labelIds).size) throw new ApiError(400, "INVALID_LABEL", "One or more labels do not exist");
+  if (labelIds?.length) {
+    const uniqueIds = [...new Set(labelIds)];
+    if (await tx.label.count({ where: { projectId, id: { in: uniqueIds } } }) !== uniqueIds.length) {
+      throw new ApiError(400, "INVALID_LABEL", "标签不属于当前范围");
+    }
   }
-  if (milestoneId) {
-    if (!(await prisma.milestone.findUnique({ where: { id: milestoneId, projectId: null } }))) throw new ApiError(400, "INVALID_MILESTONE", "Milestone does not exist");
+  if (milestoneId && !await tx.milestone.findUnique({ where: { id: milestoneId, projectId }, select: { id: true } })) {
+    throw new ApiError(400, "INVALID_MILESTONE", "里程碑不属于当前范围");
   }
 }
-
 
 export async function issueRoutes(app: FastifyInstance, prisma: PrismaClient, aiOptions: AiOptions = {}) {
   // ponytail: in-process queue; use persistent jobs when restart-safe delivery or multi-instance coordination is required.
@@ -41,41 +53,71 @@ export async function issueRoutes(app: FastifyInstance, prisma: PrismaClient, ai
     }
   };
 
-  app.get("/issues", { preHandler: app.authenticate }, async (request) => {
+  app.get("/issues", async (request, reply) => {
     const query = issueQuerySchema.parse(request.query);
+    const project = await projectForFilter(app, prisma, request, reply, query.project);
     const setting = await prisma.platformSetting.findUniqueOrThrow({ where: { id: 1 } });
     const pageSize = query.pageSize ?? setting.defaultPageSize;
-    const where: Prisma.IssueWhereInput = {
-      projectId: null,
-      ...(query.state ? { state: query.state } : {}), ...(query.authorId ? { authorId: query.authorId } : {}),
-      ...(query.assigneeId ? { assignees: { some: { userId: query.assigneeId } } } : {}),
-      ...(query.labelIds?.length ? { AND: query.labelIds.map((labelId) => ({ labels: { some: { labelId } } })) } : query.labelId ? { labels: { some: { labelId: query.labelId } } } : {}),
-      ...(query.milestoneId ? { milestoneId: query.milestoneId } : {}),
-      ...(query.q ? { OR: [{ title: { contains: query.q } }, { body: { contains: query.q } }] } : {}),
-    };
-    const [items, total] = await Promise.all([
-      prisma.issue.findMany({ where, include: issueInclude, orderBy: { [query.sort]: query.order }, skip: (query.page - 1) * pageSize, take: pageSize }),
+    const where: Prisma.IssueWhereInput = { AND: [
+      visibleIssues(request.currentUser?.id), issueFilters(query), ...(project ? [{ projectId: project.id }] : []),
+      ...(query.state ? [{ state: query.state }] : []),
+    ] };
+    const [items, total] = await prisma.$transaction([
+      prisma.issue.findMany({ where, include: issueInclude, orderBy: [{ [query.sort]: query.order }, { id: "desc" }], skip: (query.page - 1) * pageSize, take: pageSize }),
       prisma.issue.count({ where }),
     ]);
-    return { items, pagination: { page: query.page, pageSize, total, totalPages: Math.ceil(total / pageSize) } };
+    return { items, project: project ? projectView(project) : null, pagination: { page: query.page, pageSize, total, totalPages: Math.ceil(total / pageSize) } };
   });
 
-  app.get("/issues/:id", { preHandler: app.authenticate }, async (request) => {
+  app.get("/issues/metadata", async (request, reply) => {
+    const { project: slug, unassigned } = z.object({
+      project: projectSlugSchema.optional(), unassigned: z.literal("true").optional(),
+    }).parse(request.query);
+    const project = await projectForFilter(app, prisma, request, reply, slug);
+    const userId = request.currentUser?.id;
+    if (unassigned && !userId) await app.authenticate(request, reply);
+    const scope = project ? { projectId: project.id } : unassigned ? { projectId: null }
+      : { OR: [...(userId ? [{ projectId: null }] : []), { project: visibleProjects(userId) }] };
+    const role = project?.members[0]?.role;
+    const [labels, milestones, users] = await prisma.$transaction([
+      prisma.label.findMany({ where: scope, orderBy: [{ name: "asc" }, { id: "asc" }] }),
+      prisma.milestone.findMany({ where: scope, orderBy: [{ title: "asc" }, { id: "asc" }] }),
+      prisma.user.findMany({
+        where: { active: true, ...(project
+          ? { projectMemberships: { some: { projectId: project.id, role: { not: "VIEWER" } } } }
+          : unassigned ? {} : { OR: [{ issues: { some: visibleIssues(userId) } }, { assignments: { some: { issue: visibleIssues(userId) } } }] }) },
+        select: { ...userSelect, username: true, active: true, businessRoles: { select: { role: true } } },
+        orderBy: [{ displayName: "asc" }, { id: "asc" }],
+      }),
+    ]);
+    return {
+      labels, milestones,
+      users: !userId || (project && role !== "ADMIN" && role !== "MEMBER") ? []
+        : users.map(({ businessRoles, ...user }) => ({ ...user, roles: businessRoles.map(({ role: name }) => name) })),
+    };
+  });
+
+  app.get("/issues/:id", async (request, reply) => {
     const id = parseId((request.params as { id: string }).id);
-    const issue = await prisma.issue.findUnique({ where: { id, projectId: null }, include: { ...issueInclude,
-      comments: { orderBy: { createdAt: "asc" }, include: { author: { select: userSelect } } },
-      timeline: { orderBy: { createdAt: "asc" }, include: { actor: { select: userSelect } } },
+    await requireIssueRead(app, prisma, request, reply, id);
+    const userId = request.currentUser?.id;
+    const issue = await prisma.issue.findUnique({ where: { id, ...visibleIssues(userId) }, include: { ...issueInclude,
+      project: { select: selectProjectAccess(userId) },
+      comments: { orderBy: [{ createdAt: "asc" }, { id: "asc" }], include: { author: { select: userSelect } } },
+      timeline: { orderBy: [{ createdAt: "asc" }, { id: "asc" }], include: { actor: { select: userSelect } } },
       codeReferences: { orderBy: { updatedAt: "asc" } },
-      subscriptions: { where: { userId: request.currentUser.id }, select: { userId: true } },
+      subscriptions: { where: { userId: userId ?? 0 }, select: { userId: true } },
     } });
     if (!issue) throw new ApiError(404, "ISSUE_NOT_FOUND", "Issue not found");
+    const { project, subscriptions, comments, timeline, codeReferences, ...fields } = issue;
     return {
-      ...issue, subscribed: issue.subscriptions.length > 0, subscriptions: undefined, codeReferences: undefined,
-      comments: issue.comments.map((comment) => comment.deletedAt ? { ...comment, body: "", deleted: true } : { ...comment, deleted: false }),
+      ...fields, project: project ? projectView(project) : null,
+      ...issuePermissions(issue, request.currentUser), subscribed: subscriptions.length > 0,
+      comments: comments.map((comment) => comment.deletedAt ? { ...comment, body: "", deleted: true } : { ...comment, deleted: false }),
       timeline: [
-        ...issue.timeline.map((event) => ({ ...event, data: JSON.parse(event.data) })),
-        ...issue.codeReferences.map((reference) => ({ id: -reference.id, issueId: id, actorId: issue.authorId, actor: { ...issue.author, displayName: reference.authorName || "云效" }, type: reference.type === "COMMIT" ? "YUNXIAO_COMMIT_REFERENCED" : "YUNXIAO_MR_REFERENCED", data: reference, createdAt: reference.updatedAt })),
-      ].sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime()),
+        ...timeline.map((event) => ({ ...event, data: JSON.parse(event.data) })),
+        ...codeReferences.map((reference) => ({ id: -reference.id, issueId: id, actorId: issue.authorId, actor: { ...issue.author, displayName: reference.authorName || "云效" }, type: reference.type === "COMMIT" ? "YUNXIAO_COMMIT_REFERENCED" : "YUNXIAO_MR_REFERENCED", data: reference, createdAt: reference.updatedAt })),
+      ].sort((left, right) => left.createdAt.getTime() - right.createdAt.getTime()),
     };
   });
 
@@ -84,11 +126,20 @@ export async function issueRoutes(app: FastifyInstance, prisma: PrismaClient, ai
     const productOwnerIds = input.productOwnerIds ?? [];
     const developerOwnerIds = input.developerOwnerIds ?? input.assigneeIds ?? [];
     const setting = await prisma.platformSetting.findUniqueOrThrow({ where: { id: 1 } });
-    if (!isAdmin(request.currentUser) && !setting.allowUserCreateIssue) throw new ApiError(403, "ISSUE_CREATION_DISABLED", "Issue creation is disabled");
-    await validateRelations(prisma, productOwnerIds, developerOwnerIds, input.labelIds, input.milestoneId);
     const { issue, notifications } = await prisma.$transaction(async (tx) => {
+      const project = input.project ? await tx.project.findUnique({
+        where: { slug: input.project }, select: selectProjectAccess(request.currentUser.id),
+      }) : null;
+      if (input.project && !project) throw new ApiError(404, "PROJECT_NOT_FOUND", "项目不存在");
+      if (project) requireProjectSubmission(project);
+      else {
+        if (await tx.project.count()) throw new ApiError(400, "PROJECT_REQUIRED", "请选择 Issue 所属项目");
+        if (!isAdmin(request.currentUser) && !setting.allowUserCreateIssue) throw new ApiError(403, "ISSUE_CREATION_DISABLED", "Issue creation is disabled");
+      }
+      const projectId = project?.id ?? null;
+      await validateRelations(tx, projectId, Boolean(project?.members.length), productOwnerIds, developerOwnerIds, input.labelIds, input.milestoneId);
       const created = await tx.issue.create({ data: {
-        title: input.title, body: input.body, authorId: request.currentUser.id, milestoneId: input.milestoneId ?? null, isProductIssue: hasRole(request.currentUser, "PRODUCT"),
+        projectId, title: input.title, body: input.body, authorId: request.currentUser.id, milestoneId: input.milestoneId ?? null, isProductIssue: hasRole(request.currentUser, "PRODUCT"),
         assignees: { create: [
           ...[...new Set(productOwnerIds)].map((userId) => ({ userId, ownerType: "PRODUCT" })),
           ...[...new Set(developerOwnerIds)].map((userId) => ({ userId, ownerType: "DEVELOPMENT" })),
@@ -103,7 +154,7 @@ export async function issueRoutes(app: FastifyInstance, prisma: PrismaClient, ai
     });
     publishNotifications(app.realtime, notifications);
     await publishIssueChanged(issue.id, issue.updatedAt, request.currentUser.id, [request.currentUser.id]);
-    if (setting.aiEnabled && !input.labelIds?.length) {
+    if (issue.projectId === null && setting.aiEnabled && !input.labelIds?.length) {
       aiLabelQueue = aiLabelQueue.then(async () => {
         const assignment = await assignAiLabels(prisma, issue, setting, aiOptions);
         if (assignment.labelIds.length && assignment.updatedAt) {
@@ -123,8 +174,9 @@ export async function issueRoutes(app: FastifyInstance, prisma: PrismaClient, ai
     const productOwnerIds = input.productOwnerIds;
     const developerOwnerIds = input.developerOwnerIds ?? input.assigneeIds;
     const editsContent = input.title !== undefined || input.body !== undefined;
-    const old = await issueAccess(prisma, id, request.currentUser, editsContent ? "edit" : "manage");
-    await validateRelations(prisma, productOwnerIds, developerOwnerIds, input.labelIds, input.milestoneId);
+    const managesRelations = productOwnerIds !== undefined || developerOwnerIds !== undefined || input.labelIds !== undefined || input.milestoneId !== undefined;
+    const mode = editsContent ? "edit" : managesRelations || input.state === undefined ? "manage" : "transition";
+    const old = await issueAccess(prisma, id, request.currentUser, mode);
     const oldProductOwners = old.assignees.filter((item) => item.ownerType === "PRODUCT").map((item) => item.userId);
     const oldDeveloperOwners = old.assignees.filter((item) => item.ownerType === "DEVELOPMENT").map((item) => item.userId);
     const oldLabels = await prisma.issueLabel.findMany({ where: { issueId: id }, select: { labelId: true } });
@@ -139,10 +191,11 @@ export async function issueRoutes(app: FastifyInstance, prisma: PrismaClient, ai
     );
     const eventType = input.state && input.state !== old.state ? "STATE_CHANGED" : ownersChanged ? "ASSIGNEES_CHANGED" : "ISSUE_UPDATED";
     const { issue, notifications } = await prisma.$transaction(async (tx) => {
-      const changed = await tx.issue.updateMany({ where: { id, updatedAt: new Date(input.updatedAt) }, data: {
+      await validateRelations(tx, old.projectId, Boolean(old.project?.members.length), productOwnerIds, developerOwnerIds, input.labelIds, input.milestoneId);
+      const changed = await tx.issue.updateMany({ where: { id, ...visibleIssues(request.currentUser.id), updatedAt: new Date(input.updatedAt) }, data: {
         ...(input.title !== undefined ? { title: input.title } : {}), ...(input.body !== undefined ? { body: input.body } : {}),
-        ...(input.state !== undefined ? { state: input.state, closedAt: input.state === "CLOSED" ? new Date() : null } : {}),
-        ...(input.milestoneId !== undefined ? { milestoneId: input.milestoneId } : {}), updatedAt: new Date(),
+        ...(input.state !== undefined && input.state !== old.state ? { state: input.state, closedAt: input.state === "CLOSED" ? new Date() : null } : {}),
+        ...(input.milestoneId !== undefined ? { milestoneId: input.milestoneId } : {}), updatedAt: new Date(Math.max(Date.now(), Date.parse(input.updatedAt) + 1)),
       } });
       if (!changed.count) throw new ApiError(409, "STALE_UPDATE", "Issue was changed by another user; refresh and retry");
       if (productOwnerIds) { await tx.issueAssignee.deleteMany({ where: { issueId: id, ownerType: "PRODUCT" } }); await tx.issueAssignee.createMany({ data: [...new Set(productOwnerIds)].map((userId) => ({ issueId: id, userId, ownerType: "PRODUCT" })) }); }
@@ -170,7 +223,7 @@ export async function issueRoutes(app: FastifyInstance, prisma: PrismaClient, ai
 
   app.put("/issues/:id/subscription", { preHandler: app.authenticate }, async (request) => {
     const issueId = parseId((request.params as { id: string }).id); const { subscribed } = subscriptionSchema.parse(request.body);
-    if (!(await prisma.issue.findUnique({ where: { id: issueId, projectId: null }, select: { id: true } }))) throw new ApiError(404, "ISSUE_NOT_FOUND", "Issue not found");
+    if (!(await prisma.issue.findUnique({ where: { id: issueId, ...visibleIssues(request.currentUser.id) }, select: { id: true } }))) throw new ApiError(404, "ISSUE_NOT_FOUND", "Issue not found");
     if (subscribed) await prisma.subscription.upsert({ where: { issueId_userId: { issueId, userId: request.currentUser.id } }, update: {}, create: { issueId, userId: request.currentUser.id } });
     else await prisma.subscription.deleteMany({ where: { issueId, userId: request.currentUser.id } });
     app.realtime.publish([request.currentUser.id], { type: "subscription.changed", issueId, subscribed });

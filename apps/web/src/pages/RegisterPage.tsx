@@ -26,10 +26,10 @@ type RegisterValues = z.infer<typeof schema>;
 export function RegisterPage() {
   const { user, settings } = useAuth(); const navigate = useNavigate(); const queryClient = useQueryClient();
   const { register, handleSubmit, formState: { errors } } = useForm<RegisterValues>({ resolver: zodResolver(schema), defaultValues: { username: '', displayName: '', email: '', password: '', inviteCode: '' } });
-  const mutation = useMutation({ mutationFn: async (values: RegisterValues) => (await api<{ user: User }>('/auth/register', { method: 'POST', ...jsonBody(values) })).user, onSuccess: (value) => { setSessionUser(queryClient, value); navigate('/projects', { replace: true }); } });
+  const mutation = useMutation({ mutationFn: async (values: RegisterValues) => (await api<{ user: User }>('/auth/register', { method: 'POST', ...jsonBody(values) })).user, onSuccess: (value) => { setSessionUser(queryClient, value); navigate('/issues', { replace: true }); } });
   const oidc = useOidcConfig();
   if (oidc.data?.only) return <Navigate to="/login" replace />;
-  if (user) return <Navigate to="/projects" replace />;
+  if (user) return <Navigate to="/issues" replace />;
   return <AuthPageLayout platformName={settings.platformName} platformDescription={settings.description} title="创建账号" description="使用邀请码加入 Issue 协作" footer={<>已有账号？ <Link className="font-semibold text-brand-700 underline-offset-2 hover:underline focus-visible:rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-600" to="/login">返回登录</Link></>}>
     <form onSubmit={handleSubmit((values) => mutation.mutate(values))} className="mt-7 space-y-4">
       {mutation.error && <Alert message={mutation.error.message} />}

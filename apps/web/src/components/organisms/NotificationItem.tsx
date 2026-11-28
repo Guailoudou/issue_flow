@@ -10,8 +10,8 @@ export function NotificationItem({ notifications, marking, onRead }: { notificat
   if (!latest) return null;
   const unreadCount = notifications.filter((notification) => !notification.readAt).length;
   const issue = latest.issue;
-  const issueNumber = issue?.number ?? issue?.id;
-  const issuePath = issue?.project && issue.number ? `/p/${encodeURIComponent(issue.project.slug)}/issues/${issue.number}` : `/issues/${issue?.id}`;
+  const issueNumber = issue?.id;
+  const issuePath = `/issues/${issue?.id}`;
   const readLabel = issue ? `将 Issue #${issueNumber} 的通知全部标为已读` : '标记为已读';
 
   return <article className={`flex gap-3 p-4 transition-colors duration-200 ${unreadCount ? 'bg-brand-50' : 'bg-white'}`}>

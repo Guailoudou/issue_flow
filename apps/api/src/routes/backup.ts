@@ -3,6 +3,8 @@ import { mkdir, unlink, writeFile } from "node:fs/promises";
 import type { FastifyInstance } from "fastify";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { z } from "zod";
+import { adminProjectScope } from "../projectAccess";
+import { exportProjectBackup, importProjectBackup } from "./projectBackup";
 import { ApiError } from "../errors";
 import { deleteAttachmentContent, readAttachmentBuffer, resolveAttachmentPath, resolveUploadDir, type AttachmentRouteOptions } from "./attachments";
 
@@ -84,7 +86,9 @@ async function requireLegacyBackup(prisma: Pick<PrismaClient, "project">) {
 export async function backupRoutes(app: FastifyInstance, prisma: PrismaClient, options: AttachmentRouteOptions = {}) {
   const uploadDir = resolveUploadDir(options.uploadDir);
 
-  app.get("/admin/backup/export", { preHandler: app.requireAdmin }, async (_request, reply) => {
+  app.get("/admin/backup/export", async (request, reply) => {
+    const project = await adminProjectScope(app, prisma, request, reply);
+    if (project) return exportProjectBackup(prisma, uploadDir, project, reply);
     const data = await prisma.$transaction(async (tx) => {
       await requireLegacyBackup(tx);
       const rows: Record<string, Row[]> = {};
@@ -107,7 +111,9 @@ export async function backupRoutes(app: FastifyInstance, prisma: PrismaClient, o
     return reply.send(JSON.stringify({ format: "issueflow-backup", version: 1, exportedAt: new Date().toISOString(), data, attachmentContents }));
   });
 
-  app.post("/admin/backup/import", { preHandler: app.requireAdmin }, async (request) => {
+  app.post("/admin/backup/import", async (request, reply) => {
+    const project = await adminProjectScope(app, prisma, request, reply);
+    if (project) return importProjectBackup(prisma, uploadDir, project, request);
     await requireLegacyBackup(prisma);
     if ((request.query as { confirm?: string }).confirm !== "OVERWRITE") throw new ApiError(400, "BACKUP_CONFIRMATION_REQUIRED", "Import confirmation is required");
     let part;
@@ -138,6 +144,7 @@ export async function backupRoutes(app: FastifyInstance, prisma: PrismaClient, o
     const stagedPaths: string[] = [];
     const restoredData: Record<string, Row[]> = {};
     for (const [name, dateFields] of modelSpecs) restoredData[name] = restoredRows(rowsFor(backupData, name), dateFields);
+    for (const issue of rowsFor(restoredData, "issue")) delete issue.number;
     try {
       await mkdir(uploadDir, { recursive: true });
       restoredData.issueAttachment = rowsFor(restoredData, "issueAttachment").map((row) => {

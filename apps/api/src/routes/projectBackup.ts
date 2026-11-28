@@ -1,11 +1,10 @@
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
-import path from "node:path";
-import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { FastifyReply, FastifyRequest } from "fastify";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { z } from "zod";
 import { ApiError } from "../errors";
-import { resolveAttachmentPath, resolveUploadDir, type AttachmentRouteOptions } from "./attachments";
+import { attachmentDirectory, resolveAttachmentPath } from "./attachments";
 
 const MAX_BYTES = 64 * 1024 * 1024;
 const envelopeSchema = z.object({
@@ -58,7 +57,6 @@ async function readEnvelope(request: FastifyRequest) {
 
 async function restoreProject(tx: Prisma.TransactionClient, backup: Backup, stagedNames: Map<number, string>) {
   const projectId = backup.id;
-  const previous = await tx.project.findUniqueOrThrow({ where: { id: projectId }, select: { nextIssueNumber: true } });
   const previousFiles = await tx.issueAttachment.findMany({ where: { issue: { projectId } }, select: { storageName: true, storageType: true } });
   await tx.issue.deleteMany({ where: { projectId } });
   await tx.commitAction.deleteMany({ where: { projectId } });
@@ -70,7 +68,6 @@ async function restoreProject(tx: Prisma.TransactionClient, backup: Backup, stag
     data: {
       name: backup.name,
       allowNonMemberSubmit: backup.allowNonMemberSubmit,
-      nextIssueNumber: Math.max(backup.nextIssueNumber, previous.nextIssueNumber),
     },
   });
 
@@ -91,7 +88,7 @@ async function restoreProject(tx: Prisma.TransactionClient, backup: Backup, stag
     });
   }
   for (const row of backup.issues) {
-    const { assignees, labels, comments, timeline, subscriptions, notifications, notificationMutes, codeReferences, attachments, ...issue } = row;
+    const { assignees, labels, comments, timeline, subscriptions, notifications, notificationMutes, codeReferences, attachments, number: _formerNumber, ...issue } = row as typeof row & { number?: number };
     await tx.issue.create({ data: {
       ...issue, projectId, createdAt: date(issue.createdAt), updatedAt: date(issue.updatedAt), closedAt: nullableDate(issue.closedAt),
     } });
@@ -110,78 +107,67 @@ async function restoreProject(tx: Prisma.TransactionClient, backup: Backup, stag
   return previousFiles;
 }
 
-export async function projectBackupRoutes(
-  app: FastifyInstance,
-  prisma: PrismaClient,
-  options: AttachmentRouteOptions | undefined,
-  requireProjectAdmin: (request: FastifyRequest, reply: FastifyReply) => Promise<{ id: number; slug: string }>,
-) {
-  const uploadDir = resolveUploadDir(options?.uploadDir);
-  const endpoint = "/projects/:slug/settings/backup";
-  const directoryFor = (id: number) => path.join(uploadDir, "projects", String(id));
+type BackupProject = { id: number; slug: string };
 
-  app.get(`${endpoint}/export`, async (request, reply) => {
-    const project = await requireProjectAdmin(request, reply);
-    const key = await signingKey(prisma, project.id);
-    const { backupSigningKey: _secret, ...snapshot } = await prisma.project.findUniqueOrThrow({
-      where: { id: project.id }, include: dataInclude,
-    });
-    const files: Record<string, string> = {};
-    let bytes = 0;
-    for (const issue of snapshot.issues) {
+export async function exportProjectBackup(prisma: PrismaClient, uploadDir: string, project: BackupProject, reply: FastifyReply) {
+  const key = await signingKey(prisma, project.id);
+  const { backupSigningKey: _secret, ...snapshot } = await prisma.project.findUniqueOrThrow({
+    where: { id: project.id }, include: dataInclude,
+  });
+  const files: Record<string, string> = {};
+  let bytes = 0;
+  for (const issue of snapshot.issues) {
+    for (const file of issue.attachments) {
+      if (file.storageType !== "LOCAL") throw new ApiError(409, "UNSUPPORTED_PROJECT_STORAGE", "项目备份仅支持项目本地附件");
+      const content = await readFile(resolveAttachmentPath(attachmentDirectory(uploadDir, project.id), file.storageName));
+      if (content.length !== file.size) throw new ApiError(409, "BACKUP_ATTACHMENT_CHANGED", "附件内容已变化，请重试导出");
+      const encoded = content.toString("base64");
+      bytes += encoded.length;
+      if (bytes > MAX_BYTES) throw new ApiError(413, "BACKUP_TOO_LARGE", "项目备份超过 64 MiB");
+      files[file.id] = encoded;
+    }
+  }
+  const payload = JSON.stringify({ ...snapshot, files } satisfies Backup);
+  const envelope = JSON.stringify({ format: "issueflow-project-backup", version: 1, payload, signature: sign(key, payload).toString("hex") });
+  if (Buffer.byteLength(envelope) > MAX_BYTES) throw new ApiError(413, "BACKUP_TOO_LARGE", "项目备份超过 64 MiB");
+  return reply.type("application/json; charset=utf-8").header("Content-Disposition", `attachment; filename="issueflow-${project.slug}.json"`).send(envelope);
+}
+
+export async function importProjectBackup(prisma: PrismaClient, uploadDir: string, project: BackupProject, request: FastifyRequest) {
+  const envelope = await readEnvelope(request);
+  const key = await signingKey(prisma, project.id);
+  if (!timingSafeEqual(sign(key, envelope.payload), Buffer.from(envelope.signature, "hex"))) {
+    throw new ApiError(400, "INVALID_BACKUP_SIGNATURE", "备份签名无效或备份来自其他项目");
+  }
+  // The authenticated payload was generated by this project's versioned exporter.
+  const backup = JSON.parse(envelope.payload) as Backup;
+  if (backup.id !== project.id || backup.slug !== project.slug) throw new ApiError(400, "INVALID_BACKUP_PROJECT", "备份不属于当前项目");
+  const directory = attachmentDirectory(uploadDir, project.id);
+  const staged = new Map<number, string>();
+  let previous: { storageName: string; storageType: string }[];
+  try {
+    await mkdir(directory, { recursive: true });
+    for (const issue of backup.issues) {
       for (const file of issue.attachments) {
-        if (file.storageType !== "LOCAL") throw new ApiError(409, "UNSUPPORTED_PROJECT_STORAGE", "项目备份仅支持项目本地附件");
-        const content = await readFile(resolveAttachmentPath(directoryFor(project.id), file.storageName));
-        if (content.length !== file.size) throw new ApiError(409, "BACKUP_ATTACHMENT_CHANGED", "附件内容已变化，请重试导出");
-        const encoded = content.toString("base64");
-        bytes += encoded.length;
-        if (bytes > MAX_BYTES) throw new ApiError(413, "BACKUP_TOO_LARGE", "项目备份超过 64 MiB");
-        files[file.id] = encoded;
+        const name = `${randomUUID()}.bin`;
+        const contents = Buffer.from(backup.files[file.id] ?? "", "base64");
+        if (contents.length !== file.size) throw new ApiError(400, "INVALID_BACKUP_ATTACHMENT", "备份附件大小不正确");
+        await writeFile(resolveAttachmentPath(directory, name), contents, { flag: "wx" });
+        staged.set(file.id, name);
       }
     }
-    const payload = JSON.stringify({ ...snapshot, files } satisfies Backup);
-    const envelope = JSON.stringify({ format: "issueflow-project-backup", version: 1, payload, signature: sign(key, payload).toString("hex") });
-    if (Buffer.byteLength(envelope) > MAX_BYTES) throw new ApiError(413, "BACKUP_TOO_LARGE", "项目备份超过 64 MiB");
-    return reply.type("application/json; charset=utf-8").header("Content-Disposition", `attachment; filename="issueflow-${project.slug}.json"`).send(envelope);
-  });
-
-  app.post(`${endpoint}/import`, async (request, reply) => {
-    const project = await requireProjectAdmin(request, reply);
-    const envelope = await readEnvelope(request);
-    const key = await signingKey(prisma, project.id);
-    if (!timingSafeEqual(sign(key, envelope.payload), Buffer.from(envelope.signature, "hex"))) {
-      throw new ApiError(400, "INVALID_BACKUP_SIGNATURE", "备份签名无效或备份来自其他项目");
-    }
-    // The authenticated payload was generated by this project's versioned exporter.
-    const backup = JSON.parse(envelope.payload) as Backup;
-    if (backup.id !== project.id || backup.slug !== project.slug) throw new ApiError(400, "INVALID_BACKUP_PROJECT", "备份不属于当前项目");
-    const directory = directoryFor(project.id);
-    const staged = new Map<number, string>();
-    let previous: { storageName: string; storageType: string }[];
-    try {
-      await mkdir(directory, { recursive: true });
-      for (const issue of backup.issues) {
-        for (const file of issue.attachments) {
-          const name = `${randomUUID()}.bin`;
-          const contents = Buffer.from(backup.files[file.id] ?? "", "base64");
-          if (contents.length !== file.size) throw new ApiError(400, "INVALID_BACKUP_ATTACHMENT", "备份附件大小不正确");
-          await writeFile(resolveAttachmentPath(directory, name), contents, { flag: "wx" });
-          staged.set(file.id, name);
-        }
-      }
-      previous = await prisma.$transaction(async (tx) => {
-        const member = await tx.projectMember.findUnique({
-          where: { projectId_userId: { projectId: project.id, userId: request.currentUser.id } },
-        });
-        if (member?.role !== "ADMIN") throw new ApiError(403, "FORBIDDEN", "需要项目管理员权限");
-        return restoreProject(tx, backup, staged);
-      }, { timeout: 120_000 });
-    } catch (error) {
-      await Promise.all([...staged.values()].map((name) => unlink(resolveAttachmentPath(directory, name)).catch(() => undefined)));
-      throw error;
-    }
-    await Promise.all(previous.filter((file) => file.storageType === "LOCAL")
-      .map((file) => unlink(resolveAttachmentPath(directory, file.storageName)).catch(() => undefined)));
-    return { ok: true, message: "已恢复当前项目数据" };
-  });
+    previous = await prisma.$transaction(async (tx) => {
+      const member = await tx.projectMember.findUnique({
+        where: { projectId_userId: { projectId: project.id, userId: request.currentUser.id } },
+      });
+      if (member?.role !== "ADMIN") throw new ApiError(403, "FORBIDDEN", "需要项目管理员权限");
+      return restoreProject(tx, backup, staged);
+    }, { timeout: 120_000 });
+  } catch (error) {
+    await Promise.all([...staged.values()].map((name) => unlink(resolveAttachmentPath(directory, name)).catch(() => undefined)));
+    throw error;
+  }
+  await Promise.all(previous.filter((file) => file.storageType === "LOCAL")
+    .map((file) => unlink(resolveAttachmentPath(directory, file.storageName)).catch(() => undefined)));
+  return { ok: true, message: "已恢复当前项目数据" };
 }

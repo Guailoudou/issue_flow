@@ -9,7 +9,7 @@ export async function notificationRoutes(app: FastifyInstance, prisma: PrismaCli
     const scope = { ...visibleNotifications(request.currentUser.id), ...(query.project ? { issue: { project: { slug: query.project } } } : {}) };
     const where = { ...scope, ...(query.unread === "true" ? { readAt: null } : {}) };
     const [items, total, unread] = await Promise.all([
-      prisma.notification.findMany({ where, orderBy: { createdAt: "desc" }, skip: (page - 1) * pageSize, take: pageSize, include: { issue: { select: { id: true, title: true, state: true, number: true, project: { select: { slug: true } } } } } }),
+      prisma.notification.findMany({ where, orderBy: { createdAt: "desc" }, skip: (page - 1) * pageSize, take: pageSize, include: { issue: { select: { id: true, title: true, state: true, project: { select: { slug: true } } } } } }),
       prisma.notification.count({ where }), prisma.notification.count({ where: { ...scope, readAt: null } }),
     ]);
     return { items, unread, pagination: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) } };

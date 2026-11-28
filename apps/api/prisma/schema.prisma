@@ -151,7 +151,6 @@ model Project {
   requireLoginToView    Boolean         @default(false)
   membersOnly           Boolean         @default(false)
   allowNonMemberSubmit  Boolean         @default(true)
-  nextIssueNumber       Int             @default(1)
   backupSigningKey      String?
   members               ProjectMember[]
   labels                Label[]
@@ -183,7 +182,6 @@ model Issue {
   updatedAt         DateTime                @updatedAt
   closedAt          DateTime?
   projectId         Int?
-  number            Int?
   project           Project?                @relation(fields: [projectId], references: [id], onDelete: Restrict)
   isProductIssue    Boolean                 @default(false)
   author            User                    @relation("IssueAuthor", fields: [authorId], references: [id], onDelete: Restrict)
@@ -198,7 +196,6 @@ model Issue {
   codeReferences    CodeReference[]
   attachments       IssueAttachment[]
 
-  @@unique([projectId, number])
   @@index([projectId, state, updatedAt])
   @@index([state, updatedAt])
   @@index([authorId])

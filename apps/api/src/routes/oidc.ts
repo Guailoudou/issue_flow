@@ -51,9 +51,9 @@ export function oidcConfigFromEnv() {
 }
 
 function returnPath(input: string | undefined, origin: string) {
-  if (!input?.startsWith("/") || input.startsWith("//") || /[\\\u0000-\u0020\u007f]/.test(input)) return "/projects";
+  if (!input?.startsWith("/") || input.startsWith("//") || /[\\\u0000-\u0020\u007f]/.test(input)) return "/issues";
   const url = new URL(input, origin);
-  if (url.origin !== origin || url.pathname.startsWith("//") || url.pathname === "/login" || url.pathname.startsWith("/api/")) return "/projects";
+  if (url.origin !== origin || url.pathname.startsWith("//") || url.pathname === "/login" || url.pathname.startsWith("/api/")) return "/issues";
   return url.pathname + url.search + url.hash;
 }
 

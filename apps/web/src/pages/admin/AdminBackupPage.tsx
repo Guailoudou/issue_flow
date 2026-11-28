@@ -6,21 +6,22 @@ import { Button } from '../../components/atoms/Button';
 import { FormField } from '../../components/atoms/FormField';
 import { Input } from '../../components/atoms/Input';
 import { PageHeader } from '../../components/molecules/PageHeader';
-import { api } from '../../lib/api';
+import { issuesPath } from '../../features/projects/projects';
+import { api, queryString } from '../../lib/api';
 import { downloadApiFile } from '../../lib/download';
 
 export function AdminBackupPage({ project }: { project?: { slug: string; name: string } } = {}) {
-  const endpoint = project ? `/projects/${encodeURIComponent(project.slug)}/settings/backup` : '/admin/backup';
+  const slug = project?.slug;
   const confirmText = project ? '覆盖项目数据' : '覆盖全部数据';
   const scope = project ? '项目' : '平台';
   const [file, setFile] = useState<File | null>(null);
   const [confirmation, setConfirmation] = useState('');
-  const exportBackup = useMutation({ mutationFn: () => downloadApiFile(`${endpoint}/export`, project ? `issueflow-${project.slug}.json` : 'issueflow-backup.json') });
+  const exportBackup = useMutation({ mutationFn: () => downloadApiFile(`/admin/backup/export${queryString({ project: slug })}`, project ? `issueflow-${project.slug}.json` : 'issueflow-backup.json') });
   const importBackup = useMutation({
     mutationFn: () => {
       const body = new FormData();
       body.append('backup', file!);
-      return api<{ message: string }>(`${endpoint}/import?confirm=OVERWRITE`, { method: 'POST', body });
+      return api<{ message: string }>(`/admin/backup/import${queryString({ confirm: 'OVERWRITE', project: slug })}`, { method: 'POST', body });
     },
   });
 
@@ -41,7 +42,7 @@ export function AdminBackupPage({ project }: { project?: { slug: string; name: s
         <FormField label="IssueFlow 备份文件" htmlFor="backup-file" required><Input id="backup-file" type="file" accept="application/json,.json" onChange={(event) => setFile(event.target.files?.[0] ?? null)} /></FormField>
         <FormField label={`输入“${confirmText}”确认`} htmlFor="backup-confirmation" required><Input id="backup-confirmation" value={confirmation} autoComplete="off" onChange={(event) => setConfirmation(event.target.value)} /></FormField>
         <Button type="button" variant="danger" className="w-full" loading={importBackup.isPending} disabled={!file || confirmation !== confirmText || importBackup.isSuccess} icon={<Upload className="size-4" />} onClick={() => importBackup.mutate()}>覆盖{scope}数据</Button>
-        {importBackup.isSuccess && <Button type="button" variant="secondary" className="w-full" onClick={() => window.location.assign(project ? `/p/${encodeURIComponent(project.slug)}/issues` : '/')}>重新载入{scope}</Button>}
+        {importBackup.isSuccess && <Button type="button" variant="secondary" className="w-full" onClick={() => window.location.assign(issuesPath(slug))}>重新载入{scope}</Button>}
       </section>
     </div>
   </>;

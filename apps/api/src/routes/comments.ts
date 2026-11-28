@@ -1,10 +1,11 @@
 import type { FastifyInstance } from "fastify";
 import type { PrismaClient } from "@prisma/client";
 import { commentSchema, updateCommentSchema } from "@issueflow/shared";
+import { requireProjectSubmission, selectProjectAccess, visibleIssues } from "../projectAccess";
 import { ApiError } from "../errors";
 import { isAdmin, issueRelatedUserIds, mentionIds, notifyIssue, parseId, publishNotifications, timelineData } from "../utils";
 
-const authorSelect = { id: true, username: true, displayName: true, email: true, role: true, active: true, createdAt: true, updatedAt: true } as const;
+const authorSelect = { id: true, displayName: true } as const;
 
 export async function commentRoutes(app: FastifyInstance, prisma: PrismaClient) {
   const publishIssueChanged = async (issueId: number, updatedAt: Date, actorId: number) => {
@@ -16,11 +17,33 @@ export async function commentRoutes(app: FastifyInstance, prisma: PrismaClient) 
     }
   };
 
+  async function mentionedMembers(body: string, projectId: number | null) {
+    const ids = await mentionIds(prisma, body);
+    return projectId === null || !ids.length ? ids
+      : (await prisma.projectMember.findMany({ where: { projectId, userId: { in: ids } }, select: { userId: true } })).map(({ userId }) => userId);
+  }
+
+  async function editableComment(id: number, user: Parameters<typeof isAdmin>[0]) {
+    const comment = await prisma.comment.findUnique({
+      where: { id, issue: visibleIssues(user.id) }, include: { issue: { select: { project: { select: selectProjectAccess(user.id) } } } },
+    });
+    if (!comment || comment.deletedAt) throw new ApiError(404, "COMMENT_NOT_FOUND", "Comment not found");
+    const role = comment.issue.project?.members[0]?.role;
+    const admin = comment.issue.project ? role === "ADMIN" : isAdmin(user);
+    if (role === "VIEWER" || (!admin && comment.authorId !== user.id)) throw new ApiError(403, "FORBIDDEN", "You cannot modify this comment");
+    return comment;
+  }
+
   app.post("/issues/:id/comments", { preHandler: app.authenticate }, async (request, reply) => {
     const issueId = parseId((request.params as { id: string }).id);
     const { body } = commentSchema.parse(request.body);
-    if (!(await prisma.issue.findUnique({ where: { id: issueId, projectId: null }, select: { id: true } }))) throw new ApiError(404, "ISSUE_NOT_FOUND", "Issue not found");
-    const mentioned = await mentionIds(prisma, body);
+    const issue = await prisma.issue.findUnique({
+      where: { id: issueId, ...visibleIssues(request.currentUser.id) },
+      select: { projectId: true, project: { select: selectProjectAccess(request.currentUser.id) } },
+    });
+    if (!issue) throw new ApiError(404, "ISSUE_NOT_FOUND", "Issue not found");
+    if (issue.project) requireProjectSubmission(issue.project);
+    const mentioned = await mentionedMembers(body, issue.projectId);
     const { comment, issueUpdatedAt, notifications } = await prisma.$transaction(async (tx) => {
       const created = await tx.comment.create({ data: { issueId, authorId: request.currentUser.id, body }, include: { author: { select: authorSelect } } });
       const issue = await tx.issue.update({ where: { id: issueId }, data: { updatedAt: new Date() }, select: { updatedAt: true } });
@@ -39,11 +62,9 @@ export async function commentRoutes(app: FastifyInstance, prisma: PrismaClient) 
 
   app.patch("/comments/:id", { preHandler: app.authenticate }, async (request) => {
     const id = parseId((request.params as { id: string }).id); const input = updateCommentSchema.parse(request.body);
-    const old = await prisma.comment.findUnique({ where: { id, issue: { projectId: null } } });
-    if (!old || old.deletedAt) throw new ApiError(404, "COMMENT_NOT_FOUND", "Comment not found");
-    if (!isAdmin(request.currentUser) && old.authorId !== request.currentUser.id) throw new ApiError(403, "FORBIDDEN", "You cannot edit this comment");
+    const old = await editableComment(id, request.currentUser);
     if (input.updatedAt && old.updatedAt.getTime() !== new Date(input.updatedAt).getTime()) throw new ApiError(409, "STALE_UPDATE", "Comment was changed by another user; refresh and retry");
-    const mentioned = await mentionIds(prisma, input.body);
+    const mentioned = await mentionedMembers(input.body, old.issue.project?.id ?? null);
     const { comment, issueUpdatedAt, notifications } = await prisma.$transaction(async (tx) => {
       const updated = await tx.comment.update({ where: { id }, data: { body: input.body }, include: { author: { select: authorSelect } } });
       const issue = await tx.issue.update({ where: { id: old.issueId }, data: { updatedAt: new Date() }, select: { updatedAt: true } });
@@ -59,9 +80,8 @@ export async function commentRoutes(app: FastifyInstance, prisma: PrismaClient) 
   });
 
   app.delete("/comments/:id", { preHandler: app.authenticate }, async (request) => {
-    const id = parseId((request.params as { id: string }).id); const old = await prisma.comment.findUnique({ where: { id, issue: { projectId: null } } });
-    if (!old || old.deletedAt) throw new ApiError(404, "COMMENT_NOT_FOUND", "Comment not found");
-    if (!isAdmin(request.currentUser) && old.authorId !== request.currentUser.id) throw new ApiError(403, "FORBIDDEN", "You cannot delete this comment");
+    const id = parseId((request.params as { id: string }).id);
+    const old = await editableComment(id, request.currentUser);
     const { issueUpdatedAt, notifications } = await prisma.$transaction(async (tx) => {
       await tx.comment.update({ where: { id }, data: { deletedAt: new Date() } });
       const issue = await tx.issue.update({ where: { id: old.issueId }, data: { updatedAt: new Date() }, select: { updatedAt: true } });

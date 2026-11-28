@@ -15,7 +15,7 @@ function validateRange(range: IssueExportRange) {
   return {};
 }
 
-export function IssueExportDialog({ open, filters, onClose, onExported, endpoint }: { open: boolean; filters: Filters; onClose: () => void; onExported: (fileName: string) => void; endpoint?: string }) {
+export function IssueExportDialog({ open, filters, onClose, onExported, project }: { open: boolean; filters: Filters; onClose: () => void; onExported: (fileName: string) => void; project?: string }) {
   const [range, setRange] = useState<IssueExportRange>(() => currentMonthRange());
   const [errors, setErrors] = useState<{ from?: string; to?: string }>({});
   const [exporting, setExporting] = useState(false);
@@ -25,7 +25,7 @@ export function IssueExportDialog({ open, filters, onClose, onExported, endpoint
     const nextErrors = validateRange(range); setErrors(nextErrors); setRequestError('');
     if (Object.keys(nextErrors).length) return;
     setExporting(true);
-    try { const fileName = await downloadApiFile(issueExportPath(filters, range, endpoint)); onExported(fileName); onClose(); }
+    try { const fileName = await downloadApiFile(issueExportPath(filters, range, project)); onExported(fileName); onClose(); }
     catch (error) { setRequestError(error instanceof Error ? error.message : '导出失败，请稍后重试'); }
     finally { setExporting(false); }
   };

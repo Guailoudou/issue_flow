@@ -3,8 +3,9 @@ import { createReadStream } from "node:fs";
 import { mkdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import type { OssSetting, PrismaClient } from "@prisma/client";
+import type { OssSetting, Prisma, PrismaClient } from "@prisma/client";
 import { ApiError } from "../errors";
+import { requireIssueRead } from "../projectAccess";
 import { asOssError, createOssClient, type OssOptions } from "../storage/oss";
 import { asWebDavError, createWebDavClient, type WebDavOptions } from "../storage/webdav";
 import { isAdmin, parseId, timelineData } from "../utils";
@@ -59,75 +60,44 @@ export function resolveAttachmentPath(uploadDir: string, storageName: string) {
   return candidate;
 }
 
-function serializeAttachment(attachment: {
-  id: number; issueId: number; uploaderId: number; fileName: string; mimeType: string; size: number; createdAt: Date;
-  uploader: typeof uploaderSelect extends never ? never : Record<string, unknown>;
-}, url: string, canDelete: boolean, projectScoped: boolean) {
-  return {
-    id: attachment.id,
-    ...(!projectScoped ? { issueId: attachment.issueId } : {}),
-    fileName: attachment.fileName,
-    mimeType: attachment.mimeType,
-    size: attachment.size,
-    url,
-    createdAt: attachment.createdAt,
-    uploader: projectScoped ? { displayName: attachment.uploader.displayName } : attachment.uploader,
-    canDelete,
-  };
+type AttachmentAccess = Awaited<ReturnType<typeof requireIssueRead>>;
+
+export function attachmentDirectory(uploadDir: string, projectId: number | null) {
+  return projectId === null ? uploadDir : path.join(uploadDir, "projects", String(projectId));
 }
 
-type AttachmentScope = {
-  projectId: number | null;
-  projectAdmin: boolean;
-  readOnly: boolean;
-  issueId?: number;
-  baseUrl: string;
-};
-
-export async function attachmentRoutes(
-  app: FastifyInstance,
-  prisma: PrismaClient,
-  options: AttachmentRouteOptions = {},
-  projectScope?: (request: FastifyRequest, reply: FastifyReply, write: boolean, issueRoute: boolean) => Promise<AttachmentScope>,
-) {
+export async function attachmentRoutes(app: FastifyInstance, prisma: PrismaClient, options: AttachmentRouteOptions = {}) {
   const uploadDir = resolveUploadDir(options.uploadDir);
-  const prefix = projectScope ? "/projects/:slug" : "";
-  async function scope(request: FastifyRequest, reply: FastifyReply, write: boolean, issueRoute = false): Promise<AttachmentScope> {
-    if (projectScope) return projectScope(request, reply, write, issueRoute);
-    await app.authenticate(request, reply);
-    const params = request.params as { id: string };
-    return { projectId: null, projectAdmin: isAdmin(request.currentUser), readOnly: false, issueId: parseId(params.id), baseUrl: "/api" };
+
+  function mayDelete(request: FastifyRequest, issue: AttachmentAccess, uploaderId: number) {
+    const user = request.currentUser;
+    if (!user) return false;
+    const role = issue.project?.members[0]?.role;
+    const admin = issue.project ? role === "ADMIN" : isAdmin(user);
+    return role !== "VIEWER" && (admin || user.id === uploaderId || user.id === issue.authorId);
   }
 
-  function mayDelete(request: FastifyRequest, access: AttachmentScope, uploaderId: number, authorId: number) {
-    const userId = request.currentUser?.id;
-    return !access.readOnly && (access.projectAdmin || userId === uploaderId || userId === authorId);
+  function view(attachment: {
+    id: number; issueId: number; uploaderId: number; fileName: string; mimeType: string; size: number; createdAt: Date;
+    uploader: Prisma.UserGetPayload<{ select: typeof uploaderSelect }>;
+  }, request: FastifyRequest, issue: AttachmentAccess) {
+    const { id, issueId, uploaderId, fileName, mimeType, size, createdAt, uploader } = attachment;
+    return { id, issueId, fileName, mimeType, size, createdAt,
+      uploader: issue.project ? { id: uploader.id, displayName: uploader.displayName } : uploader,
+      url: `/api/attachments/${id}/content`, canDelete: mayDelete(request, issue, uploaderId) };
   }
 
-  function view(attachment: Parameters<typeof serializeAttachment>[0], request: FastifyRequest, access: AttachmentScope, authorId: number) {
-    return serializeAttachment(
-      attachment, `${access.baseUrl}/attachments/${attachment.id}/content`,
-      mayDelete(request, access, attachment.uploaderId, authorId), access.projectId !== null,
-    );
-  }
-
-  app.get(`${prefix}/issues/:id/attachments`, async (request, reply) => {
-    const access = await scope(request, reply, false, true);
-    const issueId = access.issueId!;
-    const issue = await prisma.issue.findUnique({ where: { id: issueId, projectId: access.projectId }, select: { authorId: true } });
-    if (!issue) throw new ApiError(404, "ISSUE_NOT_FOUND", "Issue not found");
+  app.get("/issues/:id/attachments", async (request, reply) => {
+    const issueId = parseId((request.params as { id: string }).id);
+    const issue = await requireIssueRead(app, prisma, request, reply, issueId);
     const attachments = await prisma.issueAttachment.findMany({ where: { issueId }, orderBy: { createdAt: "asc" }, include: { uploader: { select: uploaderSelect } } });
-    return { attachments: attachments.map((attachment) => view(attachment, request, access, issue.authorId)) };
+    return { attachments: attachments.map((attachment) => view(attachment, request, issue)) };
   });
 
-  app.post(`${prefix}/issues/:id/attachments`, async (request, reply) => {
-    const access = await scope(request, reply, true, true);
-    const issueId = access.issueId!;
-    const issue = await prisma.issue.findUnique({ where: { id: issueId, projectId: access.projectId }, select: { authorId: true } });
-    if (!issue) throw new ApiError(404, "ISSUE_NOT_FOUND", "Issue not found");
-    if (projectScope && (access.readOnly || (!access.projectAdmin && request.currentUser.id !== issue.authorId))) {
-      throw new ApiError(403, "FORBIDDEN", "没有上传附件的权限");
-    }
+  app.post("/issues/:id/attachments", { preHandler: app.authenticate }, async (request, reply) => {
+    const issueId = parseId((request.params as { id: string }).id);
+    const issue = await requireIssueRead(app, prisma, request, reply, issueId);
+    if (issue.project && !mayDelete(request, issue, issue.authorId)) throw new ApiError(403, "FORBIDDEN", "没有上传附件的权限");
     if (await prisma.issueAttachment.count({ where: { issueId } }) >= MAX_ATTACHMENTS) throw new ApiError(409, "ATTACHMENT_LIMIT_REACHED", `Each issue can contain at most ${MAX_ATTACHMENTS} attachments`);
 
     let part;
@@ -153,11 +123,11 @@ export async function attachmentRoutes(
     if (!buffer.length) throw new ApiError(400, "INVALID_ATTACHMENT", "Attachment is empty");
     const mimeType = normalizedMimeType(part.mimetype);
 
-    const ossSetting = projectScope ? null : await prisma.ossSetting.findUnique({ where: { id: 1 } });
+    const ossSetting = issue.project ? null : await prisma.ossSetting.findUnique({ where: { id: 1 } });
     const storageMode = ossSetting?.storageMode ?? (ossSetting?.enabled ? "S3" : "LOCAL");
     const storageType = storageMode === "S3" ? "OSS" : storageMode;
     const storageName = storageType === "OSS" ? `${ossSetting!.prefix}/${randomUUID()}.bin` : storageType === "WEBDAV" ? `${ossSetting!.webdavPath}/${randomUUID()}.bin` : `${randomUUID()}.bin`;
-    const directory = access.projectId === null ? uploadDir : path.join(uploadDir, "projects", String(access.projectId));
+    const directory = attachmentDirectory(uploadDir, issue.projectId);
     const filePath = storageType === "LOCAL" ? resolveAttachmentPath(directory, storageName) : null;
     const ossClient = storageType === "OSS" ? createOssClient(ossSetting!, options.oss) : null;
     const webdavClient = storageType === "WEBDAV" ? createWebDavClient(ossSetting!, options.webdav) : null;
@@ -182,7 +152,7 @@ export async function attachmentRoutes(
         return created;
       });
       reply.status(201);
-      return view(attachment, request, access, issue.authorId);
+      return view(attachment, request, issue);
     } catch (error) {
       if (ossClient) await ossClient.delete(storageName).catch(() => undefined);
       else if (webdavClient) await webdavClient.delete(storageName).catch(() => undefined);
@@ -191,11 +161,13 @@ export async function attachmentRoutes(
     }
   });
 
-  app.get(`${prefix}/attachments/:id/content`, async (request, reply) => {
-    const access = await scope(request, reply, false);
-    const id = parseId((request.params as { id: string }).id);
-    const attachment = await prisma.issueAttachment.findUnique({ where: { id, issue: { projectId: access.projectId } } });
+  async function download(request: FastifyRequest, reply: FastifyReply) {
+    const { id: rawId, slug } = request.params as { id: string; slug?: string };
+    const id = parseId(rawId);
+    const attachment = await prisma.issueAttachment.findUnique({ where: { id } });
     if (!attachment) throw new ApiError(404, "ATTACHMENT_NOT_FOUND", "Attachment not found");
+    const issue = await requireIssueRead(app, prisma, request, reply, attachment.issueId);
+    if (slug && slug !== issue.project?.slug) throw new ApiError(404, "ATTACHMENT_NOT_FOUND", "Attachment not found");
     let content;
     if (attachment.storageType === "OSS") {
       const setting = await prisma.ossSetting.findUnique({ where: { id: 1 } });
@@ -211,7 +183,7 @@ export async function attachmentRoutes(
       try { content = await createWebDavClient(setting, options.webdav).get(attachment.storageName); }
       catch (error) { throw asWebDavError(error, "download"); }
     } else {
-      const directory = access.projectId === null ? uploadDir : path.join(uploadDir, "projects", String(access.projectId));
+      const directory = attachmentDirectory(uploadDir, issue.projectId);
       const filePath = resolveAttachmentPath(directory, attachment.storageName);
       let fileStat;
       try { fileStat = await stat(filePath); }
@@ -223,23 +195,24 @@ export async function attachmentRoutes(
     reply.header("Content-Length", attachment.size);
     reply.header("Content-Disposition", `${isPreviewableImageMime(attachment.mimeType) ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(attachment.fileName)}`);
     reply.header("X-Content-Type-Options", "nosniff");
-    reply.header("Cache-Control", projectScope ? "private, no-store" : "private, max-age=3600");
     return reply.send(content);
-  });
+  }
 
-  app.delete(`${prefix}/attachments/:id`, async (request, reply) => {
-    const access = await scope(request, reply, true);
+  app.get("/attachments/:id/content", download);
+  // Previously submitted Markdown can contain a project-prefixed attachment URL.
+  app.get("/projects/:slug/attachments/:id/content", download);
+
+  app.delete("/attachments/:id", { preHandler: app.authenticate }, async (request, reply) => {
     const id = parseId((request.params as { id: string }).id);
-    const attachment = await prisma.issueAttachment.findUnique({ where: { id, issue: { projectId: access.projectId } }, include: { issue: { select: { authorId: true } } } });
+    const attachment = await prisma.issueAttachment.findUnique({ where: { id } });
     if (!attachment) throw new ApiError(404, "ATTACHMENT_NOT_FOUND", "Attachment not found");
-    if (!mayDelete(request, access, attachment.uploaderId, attachment.issue.authorId)) {
-      throw new ApiError(403, "FORBIDDEN", "You do not have permission to delete this attachment");
-    }
+    const issue = await requireIssueRead(app, prisma, request, reply, attachment.issueId);
+    if (!mayDelete(request, issue, attachment.uploaderId)) throw new ApiError(403, "FORBIDDEN", "You do not have permission to delete this attachment");
     await prisma.$transaction([
       prisma.issueAttachment.delete({ where: { id } }),
       prisma.timelineEvent.create({ data: { issueId: attachment.issueId, actorId: request.currentUser.id, type: "ATTACHMENT_REMOVED", data: timelineData({ attachmentId: id, fileName: attachment.fileName }) } }),
     ]);
-    const directory = access.projectId === null ? uploadDir : path.join(uploadDir, "projects", String(access.projectId));
+    const directory = attachmentDirectory(uploadDir, issue.projectId);
     await deleteAttachmentContent(prisma, directory, attachment, options).catch(() => undefined);
     return reply.status(204).send();
   });
