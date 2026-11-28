@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { PrismaClient } from "@prisma/client";
 import { ApiError } from "./errors";
 import { isAdmin } from "./utils";
@@ -42,6 +42,15 @@ export async function createSession(prisma: PrismaClient, userId: number, oidcPr
 
 export async function deleteSession(prisma: PrismaClient, token?: string) {
   if (token) await prisma.session.deleteMany({ where: { tokenHash: hashCredential(token) } });
+}
+
+export async function optionalAuthentication(app: FastifyInstance, request: FastifyRequest, reply: FastifyReply) {
+  if (request.headers.authorization === undefined && !request.cookies[COOKIE_NAME]) return;
+  try {
+    await app.authenticate(request, reply);
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.status !== 401) throw error;
+  }
 }
 
 export function installAuth(app: FastifyInstance, prisma: PrismaClient, requiredOidcProvider?: string) {

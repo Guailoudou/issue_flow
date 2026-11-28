@@ -2,7 +2,7 @@ import type { FastifyInstance } from "fastify";
 import type { Prisma, PrismaClient, User } from "@prisma/client";
 import { createIssueSchema, issueQuerySchema, subscriptionSchema, updateIssueSchema } from "@issueflow/shared";
 import { ApiError } from "../errors";
-import { hasRole, isAdmin, issueAccess, issueRelatedUserIds, notifyIssue, parseId, publishNotifications, timelineData } from "../utils";
+import { hasRole, isAdmin, issueAccess, issueRelatedUserIds, issueRelationDiff, notifyIssue, parseId, publishNotifications, timelineData } from "../utils";
 import { assignAiLabels, type AiOptions } from "../ai/labeler";
 
 const userSelect = { id: true, username: true, displayName: true, email: true, role: true, active: true, createdAt: true, updatedAt: true, businessRoles: { select: { role: true } } } as const;
@@ -28,7 +28,6 @@ async function validateRelations(prisma: PrismaClient, productOwnerIds?: number[
   }
 }
 
-const diff = (oldIds: number[], nextIds: number[]) => ({ added: nextIds.filter((id) => !oldIds.includes(id)), removed: oldIds.filter((id) => !nextIds.includes(id)) });
 
 export async function issueRoutes(app: FastifyInstance, prisma: PrismaClient, aiOptions: AiOptions = {}) {
   // ponytail: in-process queue; use persistent jobs when restart-safe delivery or multi-instance coordination is required.
@@ -129,9 +128,9 @@ export async function issueRoutes(app: FastifyInstance, prisma: PrismaClient, ai
     const oldProductOwners = old.assignees.filter((item) => item.ownerType === "PRODUCT").map((item) => item.userId);
     const oldDeveloperOwners = old.assignees.filter((item) => item.ownerType === "DEVELOPMENT").map((item) => item.userId);
     const oldLabels = await prisma.issueLabel.findMany({ where: { issueId: id }, select: { labelId: true } });
-    const productOwnerChange = productOwnerIds ? diff(oldProductOwners, [...new Set(productOwnerIds)]) : null;
-    const developerOwnerChange = developerOwnerIds ? diff(oldDeveloperOwners, [...new Set(developerOwnerIds)]) : null;
-    const labelChange = input.labelIds ? diff(oldLabels.map((item) => item.labelId), [...new Set(input.labelIds)]) : null;
+    const productOwnerChange = productOwnerIds ? issueRelationDiff(oldProductOwners, [...new Set(productOwnerIds)]) : null;
+    const developerOwnerChange = developerOwnerIds ? issueRelationDiff(oldDeveloperOwners, [...new Set(developerOwnerIds)]) : null;
+    const labelChange = input.labelIds ? issueRelationDiff(oldLabels.map((item) => item.labelId), [...new Set(input.labelIds)]) : null;
     const titleChanged = input.title !== undefined && input.title !== old.title;
     const bodyChanged = input.body !== undefined && input.body !== old.body;
     const ownersChanged = Boolean(

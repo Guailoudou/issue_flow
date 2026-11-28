@@ -3,7 +3,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { Prisma, type PrismaClient, type YunxiaoIntegration } from "@prisma/client";
 import { yunxiaoIntegrationSchema, yunxiaoTestSchema } from "@issueflow/shared";
 import { ApiError } from "../../errors";
-import { issueRelatedUserIds, parseId, timelineData } from "../../utils";
+import { issueRelatedUserIds, visibleIssueRecipients, parseId, timelineData } from "../../utils";
 import { createRepositoryWebhook, testRepository, type YunxiaoFetch } from "./client";
 import { decryptSecret, encryptSecret, requireEncryptionKey, safeSecretEqual } from "./crypto";
 
@@ -164,7 +164,10 @@ async function createIssueNotifications(
   data: Array<{ userId: number; issueId: number; type: string; message: string }>,
 ) {
   const notificationIds: number[] = [];
+  const issueId = data[0]?.issueId;
+  const allowed = new Set(issueId ? await visibleIssueRecipients(tx, issueId, data.map(({ userId }) => userId)) : []);
   for (const notification of data) {
+    if (!allowed.has(notification.userId)) continue;
     const created = await tx.notification.create({ data: notification, select: { id: true } });
     notificationIds.push(created.id);
   }

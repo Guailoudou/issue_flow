@@ -68,7 +68,7 @@ async function restoreProject(tx: Prisma.TransactionClient, backup: Backup, stag
   await tx.project.update({
     where: { id: projectId },
     data: {
-      name: backup.name, requireLoginToView: backup.requireLoginToView,
+      name: backup.name,
       allowNonMemberSubmit: backup.allowNonMemberSubmit,
       nextIssueNumber: Math.max(backup.nextIssueNumber, previous.nextIssueNumber),
     },

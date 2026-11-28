@@ -1,0 +1,1 @@
+ALTER TABLE "Project" ADD COLUMN "membersOnly" BOOLEAN NOT NULL DEFAULT false;

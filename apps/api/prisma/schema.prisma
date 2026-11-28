@@ -149,6 +149,7 @@ model Project {
   slug                  String          @unique
   name                  String
   requireLoginToView    Boolean         @default(false)
+  membersOnly           Boolean         @default(false)
   allowNonMemberSubmit  Boolean         @default(true)
   nextIssueNumber       Int             @default(1)
   backupSigningKey      String?

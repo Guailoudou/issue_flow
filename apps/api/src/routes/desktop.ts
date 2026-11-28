@@ -3,7 +3,7 @@ import type { Prisma, PrismaClient } from "@prisma/client";
 import { DESKTOP_RECENTLY_CLOSED_DAYS, updateDesktopPreferenceSchema } from "@issueflow/shared";
 import { z } from "zod";
 import { ApiError } from "../errors";
-import { parseId } from "../utils";
+import { parseId, visibleIssues, visibleNotifications } from "../utils";
 
 const overviewQuerySchema = z.object({
   closedDays: z.coerce.number().int().refine((value) => DESKTOP_RECENTLY_CLOSED_DAYS.includes(value as (typeof DESKTOP_RECENTLY_CLOSED_DAYS)[number]), "Invalid recently closed day range").optional(),
@@ -45,11 +45,12 @@ export async function desktopRoutes(app: FastifyInstance, prisma: PrismaClient) 
       subscriptions: { where: { userId }, select: { userId: true } },
       notificationMutes: { where: { userId }, select: { createdAt: true } },
       notifications: { where: { userId }, orderBy: { createdAt: "desc" as const }, take: 1 },
-      _count: { select: { notifications: { where: { userId, readAt: null } } } },
+      _count: { select: { notifications: { where: { ...visibleNotifications(userId), readAt: null } } } },
     } satisfies Prisma.IssueInclude;
-    const assignedWhere: Prisma.IssueWhereInput = { state: "OPEN", assignees: { some: { userId } } };
-    const followedWhere: Prisma.IssueWhereInput = { state: "OPEN", subscriptions: { some: { userId } }, NOT: { assignees: { some: { userId } } } };
+    const assignedWhere: Prisma.IssueWhereInput = { ...visibleIssues(userId), state: "OPEN", assignees: { some: { userId } } };
+    const followedWhere: Prisma.IssueWhereInput = { AND: [visibleIssues(userId)], state: "OPEN", subscriptions: { some: { userId } }, NOT: { assignees: { some: { userId } } } };
     const recentlyClosedWhere: Prisma.IssueWhereInput = {
+      AND: [visibleIssues(userId)],
       state: "CLOSED",
       closedAt: { gte: recentlyClosedSince },
       OR: [{ assignees: { some: { userId } } }, { subscriptions: { some: { userId } } }],
@@ -83,7 +84,7 @@ export async function desktopRoutes(app: FastifyInstance, prisma: PrismaClient) 
     ]);
 
     const selectedIds = [...new Set([...assignedIds, ...followedIds, ...recentlyClosedIds])];
-    const allIssues = await prisma.issue.findMany({ where: { id: { in: selectedIds } }, include });
+    const allIssues = await prisma.issue.findMany({ where: { id: { in: selectedIds }, ...visibleIssues(userId) }, include });
     const issueById = new Map(allIssues.map((issue) => [issue.id, issue]));
     const mentionedIssueIds = new Set((await prisma.notification.findMany({
       where: { userId, type: "MENTIONED", issueId: { in: allIssues.map(({ id }) => id) } },
@@ -103,7 +104,7 @@ export async function desktopRoutes(app: FastifyInstance, prisma: PrismaClient) 
         id: issue.id,
         ...(issue.project && issue.number ? {
           project: { slug: issue.project.slug, name: issue.project.name, number: issue.number },
-          canEdit: issue.project.members[0]?.role === "ADMIN" || (issue.project.members[0]?.role !== "VIEWER" && issue.authorId === userId),
+          canEdit: issue.project.members[0]?.role === "ADMIN" || (issue.project.members[0]?.role !== "VIEWER" && (issue.authorId === userId || issue.assignees.some((item) => item.userId === userId))),
         } : {}),
         title: issue.title,
         state: issue.state as "OPEN" | "CLOSED",
@@ -185,7 +186,7 @@ export async function desktopRoutes(app: FastifyInstance, prisma: PrismaClient) 
 
   app.get("/desktop/notification-mutes", { preHandler: app.authenticate }, async (request) => ({
     issueIds: (await prisma.issueNotificationMute.findMany({
-      where: { userId: request.currentUser.id },
+      where: { userId: request.currentUser.id, issue: visibleIssues(request.currentUser.id) },
       select: { issueId: true },
       orderBy: { issueId: "asc" },
     })).map(({ issueId }) => issueId),

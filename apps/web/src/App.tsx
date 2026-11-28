@@ -1,7 +1,12 @@
+import { CircleDot } from 'lucide-react';
 import { lazy, Suspense, type ComponentType } from 'react';
-import { Navigate, Route, Routes } from 'react-router-dom';
+import { Navigate, Route, Routes, useParams } from 'react-router-dom';
+import { EmptyState } from './components/atoms/EmptyState';
+import { ErrorPanel } from './components/molecules/ErrorPanel';
+import { PageHeader } from './components/molecules/PageHeader';
 import { AdminShell } from './components/organisms/AdminShell';
 import { AppShell } from './components/organisms/AppShell';
+import { issuesPath, useVisibleProjects } from './features/projects/projects';
 import { RequireAdmin, RequireAuth } from './features/auth/RouteGuards';
 
 const lazyPage = <T extends Record<string, unknown>, K extends keyof T>(
@@ -30,11 +35,25 @@ const AdminYunxiaoPage = lazyPage(() => import('./pages/admin/AdminYunxiaoPage')
 const AdminOssPage = lazyPage(() => import('./pages/admin/AdminOssPage'), 'AdminOssPage');
 const AdminBackupPage = lazyPage(() => import('./pages/admin/AdminBackupPage'), 'AdminBackupPage');
 
-const ProjectsPage = lazyPage(() => import('./pages/ProjectPages'), 'ProjectsPage');
-const ProjectIssuesPage = lazyPage(() => import('./pages/ProjectPages'), 'ProjectIssuesPage');
-const ProjectIssuePage = lazyPage(() => import('./pages/ProjectPages'), 'ProjectIssuePage');
-const ProjectNewIssuePage = lazyPage(() => import('./pages/ProjectPages'), 'ProjectNewIssuePage');
 const ProjectSettingsPage = lazyPage(() => import('./pages/ProjectPages'), 'ProjectSettingsPage');
+const AdminProjectsPage = lazyPage(() => import('./pages/admin/AdminProjectsPage'), 'AdminProjectsPage');
+
+function ProjectLanding() {
+  const projects = useVisibleProjects();
+  if (projects.isPending) return <RouteLoading />;
+  const first = projects.data?.items[0];
+  if (first) return <Navigate to={issuesPath(first.slug)} replace />;
+  return <div className="page-container">
+    <PageHeader title="Issues" />
+    {projects.error ? <ErrorPanel message={projects.error.message} onRetry={() => void projects.refetch()} />
+      : <div className="surface"><EmptyState icon={CircleDot} title="暂无可访问项目" description="可以从顶部菜单切换项目。" /></div>}
+  </div>;
+}
+
+function IssueRoute({ page: Page }: { page: ComponentType }) {
+  const { slug, number } = useParams();
+  return <Page key={JSON.stringify([slug, number])} />;
+}
 
 function RouteLoading() {
   return <div className="flex min-h-48 items-center justify-center text-sm text-slate-600" role="status">正在加载页面…</div>;
@@ -46,15 +65,16 @@ export function App() {
       <Routes>
         <Route path="/login" element={<LoginPage />} />
         <Route path="/register" element={<RegisterPage />} />
-        <Route index element={<Navigate to="/projects" replace />} />
-        <Route path="p/:slug" element={<Navigate to="issues" replace />} />
-        <Route path="p/:slug/issues" element={<ProjectIssuesPage />} />
-        <Route path="p/:slug/issues/:number" element={<ProjectIssuePage />} />
-        <Route element={<RequireAuth />}>
-          <Route path="projects" element={<ProjectsPage />} />
-          <Route path="p/:slug/issues/new" element={<ProjectNewIssuePage />} />
-          <Route path="p/:slug/settings" element={<ProjectSettingsPage />} />
-          <Route element={<AppShell />}>
+
+        <Route element={<AppShell />}>
+          <Route index element={<ProjectLanding />} />
+          <Route path="projects" element={<ProjectLanding />} />
+          <Route path="p/:slug" element={<Navigate to="issues" replace />} />
+          <Route path="p/:slug/issues" element={<IssueRoute page={IssueListPage} />} />
+          <Route path="p/:slug/issues/:number" element={<IssueRoute page={IssueDetailPage} />} />
+          <Route element={<RequireAuth />}>
+            <Route path="p/:slug/issues/new" element={<IssueRoute page={NewIssuePage} />} />
+            <Route path="p/:slug/settings" element={<IssueRoute page={ProjectSettingsPage} />} />
             <Route path="issues" element={<IssueListPage />} />
             <Route path="issues/new" element={<NewIssuePage />} />
             <Route path="issues/:number" element={<IssueDetailPage />} />
@@ -67,6 +87,7 @@ export function App() {
             <Route element={<RequireAdmin />}>
               <Route path="admin" element={<AdminShell />}>
                 <Route index element={<AdminDashboardPage />} />
+                <Route path="projects" element={<AdminProjectsPage />} />
                 <Route path="users" element={<AdminUsersPage />} />
                 <Route path="labels" element={<AdminLabelsPage />} />
                 <Route path="commit-actions" element={<AdminCommitActionsPage />} />

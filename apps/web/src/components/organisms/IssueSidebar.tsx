@@ -18,7 +18,7 @@ export function IssueSidebar({
   onEditOwners?: () => void;
   onEditLabels?: () => void;
   onEditMilestone?: () => void;
-  onToggleSubscribe: () => void;
+  onToggleSubscribe?: () => void;
   subscribing?: boolean;
 }) {
   return (
@@ -40,7 +40,7 @@ export function IssueSidebar({
         {issue.milestone?.dueDate && <p className="mt-1 text-xs text-slate-500">截止 {formatDate(issue.milestone.dueDate)}</p>}
       </section>
       <section className="p-4">
-        <Button className="w-full" variant="secondary" loading={subscribing} icon={issue.subscribed ? <BellOff className="size-4" aria-hidden="true" /> : <Bell className="size-4" aria-hidden="true" />} onClick={onToggleSubscribe}>{issue.subscribed ? '取消订阅' : '订阅更新'}</Button>
+        {onToggleSubscribe && <Button className="w-full" variant="secondary" loading={subscribing} icon={issue.subscribed ? <BellOff className="size-4" aria-hidden="true" /> : <Bell className="size-4" aria-hidden="true" />} onClick={onToggleSubscribe}>{issue.subscribed ? '取消订阅' : '订阅更新'}</Button>}
       </section>
     </aside>
   );
