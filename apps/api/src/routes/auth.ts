@@ -19,7 +19,7 @@ export async function authRoutes(app: FastifyInstance, prisma: PrismaClient) {
   app.post("/auth/login", async (request, reply) => {
     const input = loginSchema.parse(request.body);
     const user = await prisma.user.findUnique({ where: { username: input.username }, include: { businessRoles: true } });
-    if (!user || !user.active || !(await bcrypt.compare(input.password, user.passwordHash))) throw new ApiError(401, "INVALID_CREDENTIALS", "Invalid username or password");
+    if (!user || !user.active || !user.passwordHash || !(await bcrypt.compare(input.password, user.passwordHash))) throw new ApiError(401, "INVALID_CREDENTIALS", "Invalid username or password");
     const session = await createSession(prisma, user.id);
     reply.setCookie(COOKIE_NAME, session.token, cookieOptions(session.expiresAt));
     return { user: publicUser(user) };
@@ -51,7 +51,7 @@ export async function authRoutes(app: FastifyInstance, prisma: PrismaClient) {
 
   app.post("/auth/change-password", { preHandler: app.authenticate }, async (request, reply) => {
     const input = changePasswordSchema.parse(request.body);
-    if (!(await bcrypt.compare(input.currentPassword, request.currentUser.passwordHash))) {
+    if (!request.currentUser.passwordHash || !(await bcrypt.compare(input.currentPassword, request.currentUser.passwordHash))) {
       throw new ApiError(400, "CURRENT_PASSWORD_INVALID", "Current password is incorrect");
     }
     await prisma.$transaction([

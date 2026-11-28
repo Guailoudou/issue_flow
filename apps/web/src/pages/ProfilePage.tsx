@@ -1,6 +1,7 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { KeyRound, Save, UserRound } from 'lucide-react';
 import { useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { Alert } from '../components/atoms/Alert';
 import { Avatar } from '../components/atoms/Avatar';
 import { Button } from '../components/atoms/Button';
@@ -16,6 +17,12 @@ import type { User } from '../lib/types';
 export function ProfilePage() {
   const { user, logout } = useAuth();
   const client = useQueryClient();
+  const oidc = useQuery({
+    queryKey: ['oidc-config'],
+    queryFn: () => api<{ enabled: boolean; label: string }>('/auth/oidc/config'),
+    retry: false,
+    staleTime: 60_000,
+  });
   const [displayName, setDisplayName] = useState(user?.displayName ?? '');
   const [profileSaved, setProfileSaved] = useState(false);
   const [passwords, setPasswords] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' });
@@ -55,5 +62,17 @@ export function ProfilePage() {
         </form>
       </section>
     </div>
+    {oidc.data?.enabled && <OidcLinkSettings />}
   </div>;
+}
+
+function OidcLinkSettings() {
+  const [params] = useSearchParams();
+  return <section className="surface mt-5 space-y-3 p-5" aria-labelledby="oidc-title">
+      <h2 id="oidc-title" className="font-semibold">单点登录</h2>
+      <p className="text-sm text-slate-600">绑定后可以通过身份提供方登录当前账号。</p>
+      {params.get('oidc_linked') === '1' && <p role="status">单点登录账号已绑定。</p>}
+      {params.has('oidc_error') && <Alert message={params.get('oidc_error') === 'OIDC_IDENTITY_IN_USE' ? '该单点登录身份已绑定其他账号。' : '绑定未完成，请重试。'} />}
+      <form action="/api/auth/oidc/link" method="post" encType="text/plain"><Button type="submit">绑定单点登录账号</Button></form>
+    </section>;
 }

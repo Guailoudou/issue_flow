@@ -41,6 +41,16 @@ Issue 列表支持按当前搜索、作者、负责人、标签和里程碑条�
 
 登录用户可在 `/settings/profile` 分别修改显示名称和密码；密码修改成功后全部会话及 API Token 会失效。管理员可以在用户管理中修改其他用户的用户名。用户还可在 `/settings/api-tokens` 创建个人 API Token，并通过 `Authorization: Bearer <token>` 直接调用后端；详细接口和示例参见 [API 使用说明](./API使用说明.md)。
 
+## OpenID Connect 单点登录
+
+在身份提供方注册 Web 应用，启用 Authorization Code 与 S256 PKCE，并登记精确的回调地址，例如 `https://issues.example.com/api/auth/oidc/callback`。本地开发可登记 `http://localhost:5173/api/auth/oidc/callback`，身份提供方的 issuer 仍需使用 HTTPS。
+
+在 API 的 `.env` 设置 `OIDC_ISSUER_URL`、`OIDC_CLIENT_ID`、`OIDC_REDIRECT_URI`，机密客户端同时设置 `OIDC_CLIENT_SECRET`。Docker 使用 `.env.docker` 中对应的 `ISSUEFLOW_OIDC_*` 变量。生产 HTTPS 部署请启用 `COOKIE_SECURE=true`（Docker 使用 `ISSUEFLOW_COOKIE_SECURE=true`）。
+
+默认机密客户端使用 `client_secret_basic`，公开客户端使用 `none`。如提供方要求，可以用 `OIDC_TOKEN_AUTH_METHOD` 选择 `client_secret_post`，或用 `OIDC_ID_TOKEN_SIGNING_ALG` 指定签名算法（默认 RS256）。配置生效后，登录页会显示单点登录入口。
+
+现有用户先用密码登录，再在「个人中心 → 单点登录」绑定身份，原有角色及项目权限随账号保留。系统使用 issuer 和 subject 识别绑定。如果希望允许未绑定的身份创建普通账号，设置 `OIDC_AUTO_PROVISION=true`。本地账号密码登录仍可使用。
+
 ## 项目工作区
 
 平台管理员登录后可在「我的项目」创建项目。每个项目使用独立路径和编号，例如 `/p/alpha/issues/1`。项目管理员可在项目设置中管理成员、标签、里程碑、云效和备份。

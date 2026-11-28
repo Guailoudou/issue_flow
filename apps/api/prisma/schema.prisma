@@ -31,8 +31,34 @@ model User {
   attachments            IssueAttachment[]       @relation("AttachmentUploader")
   businessRoles          UserRole[]
   projectMemberships     ProjectMember[]
+  oidcIdentities         OidcIdentity[]
+  oidcTransactions       OidcTransaction[]
 
   @@index([active])
+}
+
+model OidcIdentity {
+  issuer    String
+  subject   String
+  userId    Int
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([issuer, subject])
+  @@index([userId])
+}
+
+model OidcTransaction {
+  stateHash    String   @id
+  browserHash  String
+  nonce        String
+  codeVerifier String
+  returnTo     String
+  linkUserId   Int?
+  expiresAt    DateTime
+  linkUser     User?    @relation(fields: [linkUserId], references: [id], onDelete: Cascade)
+
+  @@index([expiresAt])
 }
 
 model Session {

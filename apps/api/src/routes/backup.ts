@@ -13,7 +13,7 @@ const modelSpecs = [
   ["desktopPairing", ["expiresAt", "approvedAt", "consumedAt", "createdAt"]], ["desktopPreference", ["createdAt", "updatedAt"]],
   ["label", ["createdAt", "updatedAt"]], ["milestone", ["dueDate", "createdAt", "updatedAt"]],
   ["commitAction", ["createdAt", "updatedAt"]], ["issue", ["createdAt", "updatedAt", "closedAt"]],
-  ["session", ["expiresAt", "createdAt"]], ["apiToken", ["expiresAt", "lastUsedAt", "createdAt"]],
+  ["oidcIdentity", ["createdAt"]], ["session", ["expiresAt", "createdAt"]], ["apiToken", ["expiresAt", "lastUsedAt", "createdAt"]],
   ["userRole", []], ["issueAssignee", []], ["issueLabel", []], ["commitActionLabel", []],
   ["comment", ["createdAt", "updatedAt", "deletedAt"]], ["timelineEvent", ["createdAt"]],
   ["subscription", ["createdAt"]], ["notification", ["readAt", "createdAt"]],
@@ -24,6 +24,7 @@ const modelSpecs = [
 
 export const backupModelNames = modelSpecs.map(([name]) => name);
 const legacyOptionalModels = new Set<string>([
+  "oidcIdentity",
   "desktopPairing",
   "desktopPreference",
   "issueNotificationMute",
@@ -87,7 +88,10 @@ export async function backupRoutes(app: FastifyInstance, prisma: PrismaClient, o
     const data = await prisma.$transaction(async (tx) => {
       await requireLegacyBackup(tx);
       const rows: Record<string, Row[]> = {};
-      for (const [name] of modelSpecs) rows[name] = await delegate(tx, name).findMany();
+      for (const [name] of modelSpecs) {
+        const data = await delegate(tx, name).findMany();
+        if (name !== "oidcIdentity" || data.length) rows[name] = data;
+      }
       return rows;
     }, { timeout: 120_000 });
     const attachmentContents = [];
@@ -158,6 +162,7 @@ export async function backupRoutes(app: FastifyInstance, prisma: PrismaClient, o
     try {
       await prisma.$transaction(async (tx) => {
         await requireLegacyBackup(tx);
+        await tx.oidcTransaction.deleteMany();
         for (const [name] of [...modelSpecs].reverse()) await delegate(tx, name).deleteMany();
         await tx.$executeRawUnsafe("DELETE FROM sqlite_sequence");
         for (const [name] of modelSpecs) if (rowsFor(restoredData, name).length) await delegate(tx, name).createMany({ data: rowsFor(restoredData, name) });

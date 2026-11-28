@@ -7,6 +7,7 @@ import { PrismaClient } from "@prisma/client";
 import { ensureBootstrapData } from "./bootstrap";
 import { installAuth } from "./auth";
 import { installErrorHandler } from "./errors";
+import { oidcRoutes } from "./routes/oidc";
 import { authRoutes } from "./routes/auth";
 import { adminRoutes } from "./routes/admin";
 import { projectRoutes } from "./routes/projects";
@@ -51,6 +52,7 @@ export async function buildApp(options: { prisma?: PrismaClient; logger?: boolea
     api.get("/health", async () => { await prisma.$queryRaw`SELECT 1`; return { status: "ok" }; });
     await versionRoutes(api);
     await authRoutes(api, prisma);
+    await oidcRoutes(api, prisma);
     await apiTokenRoutes(api, prisma);
     await desktopAuthRoutes(api, prisma);
     await desktopRoutes(api, prisma);

@@ -1,5 +1,5 @@
 import { zodResolver } from '@hookform/resolvers/zod';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { LockKeyhole, UserRound } from 'lucide-react';
 import { useForm } from 'react-hook-form';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
@@ -11,7 +11,7 @@ import { Input } from '../components/atoms/Input';
 import { AuthPageLayout } from '../components/organisms/AuthPageLayout';
 import { useAuth } from '../features/auth/AuthProvider';
 import { setSessionUser } from '../features/auth/sessionStorage';
-import { api, jsonBody } from '../lib/api';
+import { api, jsonBody, queryString } from '../lib/api';
 import type { User } from '../lib/types';
 
 const schema = z.object({ username: z.string().min(1, '请输入用户名'), password: z.string().min(1, '请输入密码') });
@@ -30,11 +30,10 @@ export function resolveSafeRedirectTarget(from: unknown): string {
   }
 
   const trimmed = path.trim();
-  if (!trimmed || !trimmed.startsWith('/') || trimmed.startsWith('//') || trimmed.includes('\\')) {
-    return '/projects';
-  }
-
-  return trimmed;
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//') || /[\\\u0000-\u0020\u007f]/.test(trimmed)) return '/projects';
+  const normalized = new URL(trimmed, 'https://issueflow.invalid');
+  if (normalized.pathname.startsWith('//') || normalized.pathname === '/login' || normalized.pathname.startsWith('/api/')) return '/projects';
+  return normalized.pathname + normalized.search + normalized.hash;
 }
 
 export function LoginPage() {
@@ -48,9 +47,15 @@ export function LoginPage() {
     formState: { errors },
   } = useForm<LoginValues>({ resolver: zodResolver(schema) });
 
-  const target = resolveSafeRedirectTarget(
-    (location.state as { from?: unknown } | null)?.from,
-  );
+  const params = new URLSearchParams(location.search);
+  const target = resolveSafeRedirectTarget((location.state as { from?: unknown } | null)?.from ?? params.get('returnTo'));
+  const oidcError = params.get('oidc_error');
+  const oidc = useQuery({
+    queryKey: ['oidc-config'],
+    queryFn: () => api<{ enabled: boolean; label: string }>('/auth/oidc/config'),
+    retry: false,
+    staleTime: 60_000,
+  });
 
   const mutation = useMutation({
     mutationFn: async (values: LoginValues) =>
@@ -81,6 +86,13 @@ export function LoginPage() {
         </>
       }
     >
+      {oidcError && <Alert message={oidcError === 'OIDC_ACCOUNT_NOT_LINKED'
+        ? '此单点登录身份尚未绑定。请先使用账号和密码登录，然后在个人中心绑定。'
+        : '单点登录未完成，请重试。'} />}
+      {oidc.data?.enabled && <a href={`/api/auth/oidc/start${queryString({ returnTo: target })}`}
+        className="mt-5 block rounded-lg border border-brand-600 px-4 py-2.5 text-center font-semibold text-brand-700 hover:bg-brand-50">
+        {oidc.data.label}
+      </a>}
       <form onSubmit={handleSubmit((values) => mutation.mutate(values))} className="mt-7 space-y-5">
         {mutation.error && <Alert message={mutation.error.message} />}
         <FormField label="用户名" htmlFor="username" error={errors.username?.message}>
