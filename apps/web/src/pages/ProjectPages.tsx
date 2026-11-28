@@ -9,6 +9,7 @@ import { IssueExportDialog } from '../components/organisms/IssueExportDialog';
 import { useAuth } from '../features/auth/AuthProvider';
 import { ApiError, api, jsonBody, queryString } from '../lib/api';
 
+const BackupSettings = lazy(async () => ({ default: (await import('./admin/AdminBackupPage')).AdminBackupPage }));
 const YunxiaoSettings = lazy(async () => ({ default: (await import('./admin/AdminYunxiaoPage')).AdminYunxiaoPage }));
 const CommitActionSettings = lazy(async () => ({ default: (await import('./admin/AdminCommitActionsPage')).AdminCommitActionsPage }));
 
@@ -352,9 +353,11 @@ export function ProjectSettingsPage() {
         <Button type="button" variant="ghost" onClick={() => setSection({})}>常规</Button>
         <Button type="button" variant="ghost" onClick={() => setSection({ section: 'yunxiao' })}>云效联动</Button>
         <Button type="button" variant="ghost" onClick={() => setSection({ section: 'commit-actions' })}>提交操作</Button>
+        <Button type="button" variant="ghost" onClick={() => setSection({ section: 'backup' })}>项目备份</Button>
       </nav>
       {section.get('section') === 'yunxiao' ? <Suspense fallback={<Spinner />}><YunxiaoSettings key={slug} endpoint={`${endpoint}/settings/integrations/yunxiao`} /></Suspense>
         : section.get('section') === 'commit-actions' ? <Suspense fallback={<Spinner />}><CommitActionSettings key={slug} projectEndpoint={endpoint} /></Suspense>
+        : section.get('section') === 'backup' ? <Suspense fallback={<Spinner />}><BackupSettings key={slug} project={project} /></Suspense>
         : <>
       <form className="grid max-w-lg gap-4 rounded-lg border p-4" onSubmit={(event) => {
         event.preventDefault();

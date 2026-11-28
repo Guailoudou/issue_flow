@@ -124,6 +124,7 @@ model Project {
   requireLoginToView    Boolean         @default(false)
   allowNonMemberSubmit  Boolean         @default(true)
   nextIssueNumber       Int             @default(1)
+  backupSigningKey      String?
   members               ProjectMember[]
   labels                Label[]
   milestones            Milestone[]

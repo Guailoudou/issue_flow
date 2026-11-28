@@ -7,6 +7,7 @@ import { ApiError } from "../errors";
 import { issueRelatedUserIds, mentionIds, notifyIssue, parseId, publishNotifications, timelineData } from "../utils";
 import { yunxiaoRoutes, type YunxiaoRouteOptions } from "../integrations/yunxiao/routes";
 import { commitActionRoutes } from "./admin";
+import { projectBackupRoutes } from "./projectBackup";
 import { exportRoutes } from "./export";
 import { attachmentRoutes, type AttachmentRouteOptions } from "./attachments";
 
@@ -366,6 +367,7 @@ export async function projectRoutes(app: FastifyInstance, prisma: PrismaClient, 
     });
   }
 
+  await projectBackupRoutes(app, prisma, attachments, async (request, reply) => (await context(request, reply, "admin")).project);
   await commitActionRoutes(app, prisma, async (request, reply) => (await context(request, reply, "admin")).project.id);
   await yunxiaoRoutes(app, prisma, yunxiao, async (request, reply, requireAdmin) => {
     if (requireAdmin) return (await context(request, reply, "admin")).project;
