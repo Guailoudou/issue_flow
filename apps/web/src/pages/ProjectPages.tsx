@@ -19,7 +19,7 @@ type Milestone = { id: number; title: string; description: string; state: string
 type Catalog = { labels: Label[]; milestones: Milestone[] };
 type Issue = { number: number; title: string; body: string; state: string; updatedAt: string; author: Author; labels: { label: Label }[]; milestone: Milestone | null };
 type ProjectAttachment = { id: number; url: string; fileName: string; canDelete: boolean };
-type IssueDetail = { project: Project; issue: Issue & { codeReferences: { id: number; title: string; url: string }[]; comments: { id: number; body: string; author: Author }[] }; canEdit: boolean };
+type IssueDetail = { project: Project; issue: Issue & { codeReferences: { id: number; title: string; url: string }[]; comments: { id: number; body: string; author: Author }[] }; canEdit: boolean; subscribed: boolean };
 
 const projectPath = (slug: string) => `/p/${encodeURIComponent(slug)}`;
 const projectApi = (slug: string) => `/projects/${encodeURIComponent(slug)}`;
@@ -105,7 +105,10 @@ function ProjectHeader({ project }: { project: Project }) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-4">
       <h1 className="text-2xl font-semibold"><Link to={`${base}/issues`}>{project.name}</Link></h1>
-      {project.role === 'ADMIN' && <Link to={`${base}/settings`}>项目设置</Link>}
+      <div className="flex gap-4">
+        <Link to={`/notifications${queryString({ project: project.slug })}`}>项目通知</Link>
+        {project.role === 'ADMIN' && <Link to={`${base}/settings`}>项目设置</Link>}
+      </div>
     </div>
   );
 }
@@ -228,9 +231,13 @@ export function ProjectIssuePage() {
     mutationFn: (body: FormDataEntryValue | null) => api(`${endpoint}/comments`, { method: 'POST', ...jsonBody({ body }) }),
     onSuccess: () => client.invalidateQueries({ queryKey }),
   });
+  const subscription = useMutation({
+    mutationFn: (subscribed: boolean) => api(`${endpoint}/subscription`, { method: 'PUT', ...jsonBody({ subscribed }) }),
+    onSuccess: () => client.invalidateQueries({ queryKey }),
+  });
   if (detail.error) return <ProjectLayout><ProjectError error={detail.error} /></ProjectLayout>;
   if (!detail.data) return <ProjectLayout><Spinner label="正在加载 Issue" /></ProjectLayout>;
-  const { project, issue, canEdit } = detail.data;
+  const { project, issue, canEdit, subscribed } = detail.data;
   const canComment = project.role === 'ADMIN' || project.role === 'MEMBER' || (project.role == null && project.allowNonMemberSubmit);
   return (
     <ProjectLayout>
@@ -244,6 +251,8 @@ export function ProjectIssuePage() {
           <IssueForm key={endpoint} slug={slug} issue={issue} error={update.error} loading={update.isPending} onSubmit={(form) =>
             update.mutate({ ...issueFields(form), state: form.get('state'), updatedAt: issue.updatedAt })} />
         ) : <p className="whitespace-pre-wrap break-words">{issue.body}</p>}
+        {user && <Button type="button" loading={subscription.isPending} onClick={() => subscription.mutate(!subscribed)}>{subscribed ? '取消关注' : '关注 Issue'}</Button>}
+        {subscription.error && <ProjectError error={subscription.error} />}
         {canEdit && <Button type="button" onClick={() => setEditing(!editing)}>{editing ? '取消编辑' : '编辑 Issue'}</Button>}
       </article>
       {issue.codeReferences.length > 0 && <section className="space-y-2">

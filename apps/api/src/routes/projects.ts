@@ -1,10 +1,10 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { PrismaClient } from "@prisma/client";
-import { createIssueSchema, issueQuerySchema, labelSchema, milestoneSchema, updateIssueSchema } from "@issueflow/shared";
+import { createIssueSchema, issueQuerySchema, labelSchema, milestoneSchema, subscriptionSchema, updateIssueSchema } from "@issueflow/shared";
 import { z } from "zod";
 import { COOKIE_NAME } from "../auth";
 import { ApiError } from "../errors";
-import { parseId, timelineData } from "../utils";
+import { issueRelatedUserIds, mentionIds, notifyIssue, parseId, publishNotifications, timelineData } from "../utils";
 import { yunxiaoRoutes, type YunxiaoRouteOptions } from "../integrations/yunxiao/routes";
 import { commitActionRoutes } from "./admin";
 import { exportRoutes } from "./export";
@@ -215,6 +215,7 @@ export async function projectRoutes(app: FastifyInstance, prisma: PrismaClient, 
       where: { projectId_number: { projectId: project.id, number: parseId(request.params.number) } },
       select: {
         ...issueSelect,
+        id: true,
         codeReferences: { select: { id: true, title: true, url: true, type: true, status: true } },
         comments: { where: { deletedAt: null }, orderBy: [{ createdAt: "asc" }, { id: "asc" }], select: {
           id: true, body: true, createdAt: true, author: { select: authorSelect },
@@ -222,8 +223,11 @@ export async function projectRoutes(app: FastifyInstance, prisma: PrismaClient, 
       },
     });
     if (!issue) throw new ApiError(404, "ISSUE_NOT_FOUND", "Issue 不存在");
+    const userId = request.currentUser?.id;
+    const { id: issueId, ...detail } = issue;
+    const subscribed = Boolean(userId && await prisma.subscription.findUnique({ where: { issueId_userId: { issueId, userId } }, select: { userId: true } }));
     const canEdit = role === "ADMIN" || (role !== "VIEWER" && issue.author.id === request.currentUser?.id);
-    return { project: { ...project, role }, issue, canEdit };
+    return { project: { ...project, role }, issue: detail, canEdit, subscribed };
   });
 
   app.post<{ Params: ProjectParams }>("/projects/:slug/issues", async (request, reply) => {
@@ -240,6 +244,7 @@ export async function projectRoutes(app: FastifyInstance, prisma: PrismaClient, 
       return tx.issue.create({
         data: { ...input, projectId: project.id, number: nextIssueNumber - 1, authorId, milestoneId: milestoneId ?? null,
           labels: { create: labelIds.map((labelId) => ({ labelId })) },
+          subscriptions: { create: { userId: authorId } },
           timeline: { create: { actorId: authorId, type: "ISSUE_CREATED", data: timelineData({ title: input.title }) } } },
         select: issueSelect,
       });
@@ -257,7 +262,7 @@ export async function projectRoutes(app: FastifyInstance, prisma: PrismaClient, 
     const labelIds = inputLabels && [...new Set(inputLabels)];
     const stateChanged = state !== undefined && state !== previousState;
     const previousUpdate = new Date(updatedAt);
-    return prisma.$transaction(async (tx) => {
+    const { issue, notifications } = await prisma.$transaction(async (tx) => {
       await validateCatalog(tx, project.id, labelIds, milestoneId);
       const result = await tx.issue.updateMany({
         where: { id, projectId: project.id, updatedAt: previousUpdate },
@@ -281,8 +286,13 @@ export async function projectRoutes(app: FastifyInstance, prisma: PrismaClient, 
           data: timelineData({ from: previousState, to: state }),
         } });
       }
-      return tx.issue.findUniqueOrThrow({ where: { id }, select: issueSelect });
+      const issue = await tx.issue.findUniqueOrThrow({ where: { id }, select: issueSelect });
+      const notifications = await notifyIssue(tx, id, request.currentUser.id, stateChanged ? (state === "CLOSED" ? "ISSUE_CLOSED" : "ISSUE_REOPENED") : "ISSUE_EDITED", `${project.name} #${issue.number} 已更新`);
+      return { issue, notifications };
     });
+    publishNotifications(app.realtime, notifications);
+    await publishChange(id, issue.updatedAt, request.currentUser.id);
+    return issue;
   });
 
   app.post<{ Params: ProjectParams }>("/projects/:slug/issues/:number/comments", async (request, reply) => {
@@ -290,14 +300,49 @@ export async function projectRoutes(app: FastifyInstance, prisma: PrismaClient, 
     requireSubmit(role, project.allowNonMemberSubmit);
     const { id } = await findIssue(project.id, request.params.number);
     const { body } = commentInput.parse(request.body);
-    const comment = await prisma.$transaction(async (tx) => {
-      await tx.issue.update({ where: { id }, data: { updatedAt: new Date() } });
-      return tx.comment.create({
+    const mentions = await mentionIds(prisma, body);
+    const recipients = mentions.length ? await prisma.projectMember.findMany({
+      where: { projectId: project.id, userId: { in: mentions } }, select: { userId: true },
+    }) : [];
+    const { comment, notifications, updatedAt } = await prisma.$transaction(async (tx) => {
+      const { updatedAt } = await tx.issue.update({ where: { id }, data: { updatedAt: new Date() }, select: { updatedAt: true } });
+      const comment = await tx.comment.create({
         data: { issueId: id, authorId: request.currentUser.id, body },
         select: { id: true, body: true, createdAt: true, author: { select: authorSelect } },
       });
+      const notifications = await notifyIssue(tx, id, request.currentUser.id, "COMMENTED",
+        `${project.name} #${request.params.number} 有新评论`, recipients.map(({ userId }) => userId), "MENTIONED",
+        `你在 ${project.name} #${request.params.number} 中被提及`);
+      return { comment, notifications, updatedAt };
     });
+    publishNotifications(app.realtime, notifications);
+    await publishChange(id, updatedAt, request.currentUser.id, recipients.map(({ userId }) => userId));
     return reply.code(201).send(comment);
+  });
+
+  async function publishChange(issueId: number, updatedAt: Date, actorId: number, additional: number[] = []) {
+    try {
+      const recipients = await issueRelatedUserIds(prisma, issueId, [actorId, ...additional]);
+      app.realtime.publish(recipients, { type: "issue.changed", issueId, updatedAt: updatedAt.toISOString(), actorId });
+    } catch (error) {
+      app.log.warn({ err: error, issueId }, "Project issue realtime publication failed");
+    }
+  }
+
+  app.put<{ Params: ProjectParams }>("/projects/:slug/issues/:number/subscription", async (request, reply) => {
+    const { project } = await context(request, reply, "write");
+    const { id: issueId } = await findIssue(project.id, request.params.number);
+    const { subscribed } = subscriptionSchema.parse(request.body);
+    const userId = request.currentUser.id;
+    if (subscribed) {
+      await prisma.subscription.upsert({
+        where: { issueId_userId: { issueId, userId } }, create: { issueId, userId }, update: {},
+      });
+    } else {
+      await prisma.subscription.deleteMany({ where: { issueId, userId } });
+    }
+    app.realtime.publish([userId], { type: "subscription.changed", issueId, subscribed });
+    return { subscribed };
   });
 
   await commitActionRoutes(app, prisma, async (request, reply) => (await context(request, reply, "admin")).project.id);
