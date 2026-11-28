@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { PrismaClient } from "@prisma/client";
 import bcrypt from "bcryptjs";
 import { adminPlatformSettingSchema, commitActionSchema, createUserSchema, labelSchema, milestoneSchema, resetPasswordSchema, updateUserRolesSchema, updateUserSchema } from "@issueflow/shared";
+import { requirePasswordLogin } from "../auth";
 import { ApiError } from "../errors";
 import { parseId, publicUser } from "../utils";
 import { encryptAiApiKey, type AiOptions } from "../ai/labeler";
@@ -9,7 +10,7 @@ import { encryptAiApiKey, type AiOptions } from "../ai/labeler";
 const publicSettingSelect = { name: true, description: true, logoUrl: true, defaultPageSize: true, allowUserCreateIssue: true } as const;
 const adminSettingView = ({ aiApiKeyEncrypted, ...setting }: Awaited<ReturnType<PrismaClient["platformSetting"]["findUniqueOrThrow"]>>) => ({ ...setting, hasAiApiKey: !!aiApiKeyEncrypted });
 
-export async function adminRoutes(app: FastifyInstance, prisma: PrismaClient, aiOptions: AiOptions = {}) {
+export async function adminRoutes(app: FastifyInstance, prisma: PrismaClient, aiOptions: AiOptions = {}, oidcOnly = false) {
   app.get("/settings", async () => prisma.platformSetting.findUniqueOrThrow({ where: { id: 1 }, select: publicSettingSelect }));
   app.get("/admin/settings", { preHandler: app.requireAdmin }, async () => adminSettingView(await prisma.platformSetting.findUniqueOrThrow({ where: { id: 1 } })));
   app.put("/admin/settings", { preHandler: app.requireAdmin }, async (request) => {
@@ -25,6 +26,7 @@ export async function adminRoutes(app: FastifyInstance, prisma: PrismaClient, ai
     return { items: users.map(publicUser) };
   });
   app.post("/admin/users", { preHandler: app.requireAdmin }, async (request, reply) => {
+    requirePasswordLogin(oidcOnly);
     const input = createUserSchema.parse(request.body);
     const { password, ...profile } = input;
     const user = await prisma.user.create({ data: { ...profile, email: profile.email || null, passwordHash: await bcrypt.hash(password, 12), businessRoles: { create: { role: "DEVELOPMENT" } } }, include: { businessRoles: true } });
@@ -68,6 +70,7 @@ export async function adminRoutes(app: FastifyInstance, prisma: PrismaClient, ai
     return { user: publicUser(user) };
   });
   app.post("/admin/users/:id/reset-password", { preHandler: app.requireAdmin }, async (request) => {
+    requirePasswordLogin(oidcOnly);
     const id = parseId((request.params as { id: string }).id);
     const { password } = resetPasswordSchema.parse(request.body);
     await prisma.$transaction([

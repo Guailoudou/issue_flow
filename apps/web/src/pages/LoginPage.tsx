@@ -1,5 +1,5 @@
 import { zodResolver } from '@hookform/resolvers/zod';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { LockKeyhole, UserRound } from 'lucide-react';
 import { useForm } from 'react-hook-form';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
@@ -7,8 +7,10 @@ import { z } from 'zod';
 import { Alert } from '../components/atoms/Alert';
 import { Button } from '../components/atoms/Button';
 import { FormField } from '../components/atoms/FormField';
+import { Spinner } from '../components/atoms/Spinner';
 import { Input } from '../components/atoms/Input';
 import { AuthPageLayout } from '../components/organisms/AuthPageLayout';
+import { useOidcConfig } from '../features/auth/useOidcConfig';
 import { useAuth } from '../features/auth/AuthProvider';
 import { setSessionUser } from '../features/auth/sessionStorage';
 import { api, jsonBody, queryString } from '../lib/api';
@@ -50,12 +52,7 @@ export function LoginPage() {
   const params = new URLSearchParams(location.search);
   const target = resolveSafeRedirectTarget((location.state as { from?: unknown } | null)?.from ?? params.get('returnTo'));
   const oidcError = params.get('oidc_error');
-  const oidc = useQuery({
-    queryKey: ['oidc-config'],
-    queryFn: () => api<{ enabled: boolean; label: string }>('/auth/oidc/config'),
-    retry: false,
-    staleTime: 60_000,
-  });
+  const oidc = useOidcConfig();
 
   const mutation = useMutation({
     mutationFn: async (values: LoginValues) =>
@@ -74,7 +71,7 @@ export function LoginPage() {
       platformDescription={settings.description}
       title="欢迎回来"
       description="登录以继续处理 Issue"
-      footer={
+      footer={oidc.data?.only || oidc.isPending ? undefined :
         <>
           还没有账号？{' '}
           <Link
@@ -93,7 +90,8 @@ export function LoginPage() {
         className="mt-5 block rounded-lg border border-brand-600 px-4 py-2.5 text-center font-semibold text-brand-700 hover:bg-brand-50">
         {oidc.data.label}
       </a>}
-      <form onSubmit={handleSubmit((values) => mutation.mutate(values))} className="mt-7 space-y-5">
+      {oidc.isPending && <Spinner label="正在读取登录方式" />}
+      {!oidc.isPending && !oidc.data?.only && <form onSubmit={handleSubmit((values) => mutation.mutate(values))} className="mt-7 space-y-5">
         {mutation.error && <Alert message={mutation.error.message} />}
         <FormField label="用户名" htmlFor="username" error={errors.username?.message}>
           <div className="relative">
@@ -124,7 +122,7 @@ export function LoginPage() {
         <Button type="submit" loading={mutation.isPending} className="w-full">
           登录
         </Button>
-      </form>
+      </form>}
     </AuthPageLayout>
   );
 }

@@ -49,7 +49,11 @@ Issue 列表支持按当前搜索、作者、负责人、标签和里程碑条�
 
 默认机密客户端使用 `client_secret_basic`，公开客户端使用 `none`。如提供方要求，可以用 `OIDC_TOKEN_AUTH_METHOD` 选择 `client_secret_post`，或用 `OIDC_ID_TOKEN_SIGNING_ALG` 指定签名算法（默认 RS256）。配置生效后，登录页会显示单点登录入口。
 
-现有用户先用密码登录，再在「个人中心 → 单点登录」绑定身份，原有角色及项目权限随账号保留。系统使用 issuer 和 subject 识别绑定。如果希望允许未绑定的身份创建普通账号，设置 `OIDC_AUTO_PROVISION=true`。本地账号密码登录仍可使用。
+现有用户先用密码登录，再在「个人中心 → 单点登录」绑定身份，原有角色及项目权限随账号保留。系统使用 issuer 和 subject 识别绑定。如果希望在混合登录模式下允许未绑定的身份创建普通账号，设置 `OIDC_AUTO_PROVISION=true`。
+
+若要把 OIDC 设为唯一的人机登录方式，配置 `OIDC_ONLY=true`，并将 `OIDC_ADMIN_SUBJECT` 设为平台管理员在此客户端收到的 ID Token 的固定 `sub`。Docker 对应变量为 `ISSUEFLOW_OIDC_ONLY` 和 `ISSUEFLOW_OIDC_ADMIN_SUBJECT`。管理员首次 SSO 登录会绑定现有平台管理员账号。其他已有用户应先在混合模式绑定身份，以保留原有项目权限。切换后用户需要重新登录。
+
+专用模式默认允许身份提供方放行的用户自动创建普通账号。可用 `OIDC_AUTO_PROVISION=false` 限制为已绑定的账号和配置的管理员。请在身份提供方限制哪些用户可以访问该应用。API Token 和桌面配对凭据按原有流程使用，项目的访客读取开关仍由各项目管理。
 
 ## 项目工作区
 

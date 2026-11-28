@@ -7,7 +7,7 @@ import { PrismaClient } from "@prisma/client";
 import { ensureBootstrapData } from "./bootstrap";
 import { installAuth } from "./auth";
 import { installErrorHandler } from "./errors";
-import { oidcRoutes } from "./routes/oidc";
+import { oidcConfigFromEnv, oidcRoutes } from "./routes/oidc";
 import { authRoutes } from "./routes/auth";
 import { adminRoutes } from "./routes/admin";
 import { projectRoutes } from "./routes/projects";
@@ -33,6 +33,7 @@ function configuredTrustProxyHops() {
 }
 
 export async function buildApp(options: { prisma?: PrismaClient; logger?: boolean; trustProxyHops?: number; yunxiao?: YunxiaoRouteOptions; attachments?: AttachmentRouteOptions; ai?: AiOptions } = {}) {
+  const oidcConfig = oidcConfigFromEnv();
   const trustProxyHops = options.trustProxyHops ?? configuredTrustProxyHops();
   const app = Fastify({
     logger: options.logger ?? false,
@@ -46,17 +47,17 @@ export async function buildApp(options: { prisma?: PrismaClient; logger?: boolea
   await app.register(multipart, { preservePath: true, limits: { files: 1, fileSize: 10 * 1024 * 1024, parts: 2 } });
   await app.register(cors, { origin: process.env.WEB_ORIGIN || "http://localhost:5173", credentials: true });
   installErrorHandler(app);
-  installAuth(app, prisma);
-  await ensureBootstrapData(prisma);
+  installAuth(app, prisma, oidcConfig?.only ? oidcConfig.providerId : undefined);
+  const bootstrapAdmin = await ensureBootstrapData(prisma);
   await app.register(async (api) => {
     api.get("/health", async () => { await prisma.$queryRaw`SELECT 1`; return { status: "ok" }; });
     await versionRoutes(api);
-    await authRoutes(api, prisma);
-    await oidcRoutes(api, prisma);
+    await authRoutes(api, prisma, oidcConfig?.only);
+    await oidcRoutes(api, prisma, oidcConfig, bootstrapAdmin.id);
     await apiTokenRoutes(api, prisma);
     await desktopAuthRoutes(api, prisma);
     await desktopRoutes(api, prisma);
-    await adminRoutes(api, prisma, options.ai);
+    await adminRoutes(api, prisma, options.ai, oidcConfig?.only);
     await ossRoutes(api, prisma, { ...(options.attachments?.oss ? { oss: options.attachments.oss } : {}), ...(options.attachments?.webdav ? { webdav: options.attachments.webdav } : {}) });
     await backupRoutes(api, prisma, options.attachments);
     await projectRoutes(api, prisma, options.attachments, options.yunxiao);

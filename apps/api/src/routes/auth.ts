@@ -4,7 +4,7 @@ import bcrypt from "bcryptjs";
 import crypto from "node:crypto";
 import { changePasswordSchema, loginSchema, registerUserSchema, updateProfileSchema } from "@issueflow/shared";
 import { ApiError } from "../errors";
-import { COOKIE_NAME, cookieOptions, createSession, deleteSession } from "../auth";
+import { COOKIE_NAME, cookieOptions, createSession, deleteSession, requirePasswordLogin } from "../auth";
 import { publicUser } from "../utils";
 
 function inviteCodeMatches(provided: string) {
@@ -15,8 +15,9 @@ function inviteCodeMatches(provided: string) {
   return crypto.timingSafeEqual(expectedHash, providedHash);
 }
 
-export async function authRoutes(app: FastifyInstance, prisma: PrismaClient) {
+export async function authRoutes(app: FastifyInstance, prisma: PrismaClient, oidcOnly = false) {
   app.post("/auth/login", async (request, reply) => {
+    requirePasswordLogin(oidcOnly);
     const input = loginSchema.parse(request.body);
     const user = await prisma.user.findUnique({ where: { username: input.username }, include: { businessRoles: true } });
     if (!user || !user.active || !user.passwordHash || !(await bcrypt.compare(input.password, user.passwordHash))) throw new ApiError(401, "INVALID_CREDENTIALS", "Invalid username or password");
@@ -26,6 +27,7 @@ export async function authRoutes(app: FastifyInstance, prisma: PrismaClient) {
   });
 
   app.post("/auth/register", async (request, reply) => {
+    requirePasswordLogin(oidcOnly);
     const input = registerUserSchema.parse(request.body);
     if (!inviteCodeMatches(input.inviteCode)) throw new ApiError(403, "INVALID_INVITE_CODE", "Invalid invitation code");
     const { password, inviteCode: _, ...profile } = input;
@@ -50,6 +52,7 @@ export async function authRoutes(app: FastifyInstance, prisma: PrismaClient) {
   });
 
   app.post("/auth/change-password", { preHandler: app.authenticate }, async (request, reply) => {
+    requirePasswordLogin(oidcOnly);
     const input = changePasswordSchema.parse(request.body);
     if (!request.currentUser.passwordHash || !(await bcrypt.compare(input.currentPassword, request.currentUser.passwordHash))) {
       throw new ApiError(400, "CURRENT_PASSWORD_INVALID", "Current password is incorrect");

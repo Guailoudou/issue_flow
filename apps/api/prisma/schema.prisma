@@ -64,6 +64,7 @@ model OidcTransaction {
 model Session {
   id        Int      @id @default(autoincrement())
   tokenHash String   @unique
+  oidcProviderId String?
   userId    Int
   expiresAt DateTime
   createdAt DateTime @default(now())

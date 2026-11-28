@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { KeyRound, Save, UserRound } from 'lucide-react';
 import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
@@ -9,6 +9,7 @@ import { FormField } from '../components/atoms/FormField';
 import { Input } from '../components/atoms/Input';
 import { PasswordInput } from '../components/molecules/PasswordInput';
 import { PageHeader } from '../components/molecules/PageHeader';
+import { useOidcConfig } from '../features/auth/useOidcConfig';
 import { useAuth } from '../features/auth/AuthProvider';
 import { setSessionUser } from '../features/auth/sessionStorage';
 import { api, jsonBody } from '../lib/api';
@@ -17,12 +18,7 @@ import type { User } from '../lib/types';
 export function ProfilePage() {
   const { user, logout } = useAuth();
   const client = useQueryClient();
-  const oidc = useQuery({
-    queryKey: ['oidc-config'],
-    queryFn: () => api<{ enabled: boolean; label: string }>('/auth/oidc/config'),
-    retry: false,
-    staleTime: 60_000,
-  });
+  const oidc = useOidcConfig();
   const [displayName, setDisplayName] = useState(user?.displayName ?? '');
   const [profileSaved, setProfileSaved] = useState(false);
   const [passwords, setPasswords] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' });
@@ -38,7 +34,7 @@ export function ProfilePage() {
   const canChangePassword = passwords.currentPassword.length > 0 && passwords.newPassword.length >= 8 && passwords.newPassword === passwords.confirmPassword;
 
   return <div className="page-container">
-    <PageHeader title="个人中心" description="管理你的公开显示名称和登录密码" />
+    <PageHeader title="个人中心" description={oidc.data?.only ? "管理你的公开显示名称" : "管理你的公开显示名称和登录密码"} />
     <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
       <section className="surface p-4 sm:p-5" aria-labelledby="profile-title">
         <div className="flex items-center gap-3"><Avatar name={user?.displayName || '用户'} /><div className="min-w-0"><h2 id="profile-title" className="font-semibold text-slate-900">个人资料</h2><p className="truncate text-sm text-slate-600">@{user?.username}</p></div></div>
@@ -51,7 +47,7 @@ export function ProfilePage() {
         </form>
       </section>
 
-      <section className="surface p-4 sm:p-5" aria-labelledby="password-title">
+      {!oidc.data?.only && <section className="surface p-4 sm:p-5" aria-labelledby="password-title">
         <div className="flex items-start gap-3"><span className="rounded-lg bg-brand-50 p-2 text-brand-700"><KeyRound className="size-5" aria-hidden="true" /></span><div><h2 id="password-title" className="font-semibold text-slate-900">修改密码</h2><p className="mt-1 text-sm text-slate-600">修改后全部登录会话和 API Token 都会失效，需要使用新密码重新登录。</p></div></div>
         <form className="mt-5 space-y-4" onSubmit={(event) => { event.preventDefault(); if (canChangePassword) password.mutate(); }}>
           {password.error && <Alert message={password.error.message} />}
@@ -60,9 +56,9 @@ export function ProfilePage() {
           <FormField label="确认新密码" htmlFor="confirm-password" required error={passwordMismatch ? '两次输入的新密码不一致' : undefined}><PasswordInput id="confirm-password" visibilityLabel="确认新密码" minLength={8} autoComplete="new-password" aria-invalid={passwordMismatch || undefined} aria-describedby={passwordMismatch ? 'confirm-password-error' : undefined} value={passwords.confirmPassword} onChange={(event) => setPasswords({ ...passwords, confirmPassword: event.target.value })} /></FormField>
           <Button type="submit" loading={password.isPending} disabled={!canChangePassword} icon={<UserRound className="size-4" aria-hidden="true" />}>修改密码并重新登录</Button>
         </form>
-      </section>
+      </section>}
     </div>
-    {oidc.data?.enabled && <OidcLinkSettings />}
+    {oidc.data?.enabled && !oidc.data.only && <OidcLinkSettings />}
   </div>;
 }
 
